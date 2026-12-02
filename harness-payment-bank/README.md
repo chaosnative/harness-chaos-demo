@@ -111,7 +111,7 @@ Pipeline runtime inputs use the `*_input` variables. A blank value keeps the def
 
 | Pipeline variable | Environment variable | Stage | Blank means |
 | --- | --- | --- | --- |
-| `namespace_count` | `TF_VAR_namespace_count_input` | 1 | 10 |
+| `namespace_count` | `TF_VAR_namespace_count_input` | 1 | 10. Allowed range is 1 to 50 |
 | `node_instance_type` | `TF_VAR_node_instance_type` | 1 | `m5.xlarge` |
 | `node_desired_size` | `TF_VAR_node_desired_size_input` | 1 | 10. Allowed range is 1 to 50 |
 | `aws_region` | `TF_VAR_aws_region_input` | 1 and 2 | `us-east-1` |

@@ -79,13 +79,13 @@ variable "namespace_prefix" {
 }
 
 variable "namespace_count" {
-  description = "Number of namespaces to create when namespace_count_input is empty. The POC default is 10. The cap is 15."
+  description = "Number of namespaces to create when namespace_count_input is empty. The POC default is 10. The cap is 50."
   type        = number
   default     = 10
 
   validation {
-    condition     = var.namespace_count >= 1 && var.namespace_count <= 15
-    error_message = "namespace_count must be between 1 and 15."
+    condition     = var.namespace_count >= 1 && var.namespace_count <= 50
+    error_message = "namespace_count must be between 1 and 50."
   }
 }
 
@@ -95,8 +95,10 @@ variable "namespace_count_input" {
   default     = ""
 
   validation {
-    condition     = var.namespace_count_input == "" || can(regex("^(?:[1-9]|1[0-5])$", var.namespace_count_input))
-    error_message = "namespace_count_input must be empty or a whole number from 1 to 15."
+    condition = var.namespace_count_input == "" ? true : (
+      tonumber(var.namespace_count_input) >= 1 && tonumber(var.namespace_count_input) <= 50
+    )
+    error_message = "namespace_count_input must be empty or a whole number from 1 to 50."
   }
 }
 
@@ -156,7 +158,9 @@ variable "node_desired_size_input" {
   default     = ""
 
   validation {
-    condition     = var.node_desired_size_input == "" || can(regex("^(?:[1-9]|[1-4][0-9]|50)$", var.node_desired_size_input))
+    condition = var.node_desired_size_input == "" ? true : (
+      tonumber(var.node_desired_size_input) >= 1 && tonumber(var.node_desired_size_input) <= 50
+    )
     error_message = "node_desired_size_input must be empty or a whole number from 1 to 50."
   }
 }

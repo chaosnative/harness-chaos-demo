@@ -183,13 +183,13 @@ variable "namespace_prefix" {
 }
 
 variable "namespace_count" {
-  description = "Unused when infrastructure state lists namespaces, which is the normal path. The plan fails when that output is missing instead of generating banking-N from this count. Cap is 15, matching infrastructure/."
+  description = "Unused when infrastructure state lists namespaces, which is the normal path. The plan fails when that output is missing instead of generating banking-N from this count. Cap is 50, matching infrastructure/."
   type        = number
   default     = 10
 
   validation {
-    condition     = var.namespace_count >= 1 && var.namespace_count <= 15
-    error_message = "namespace_count must be between 1 and 15."
+    condition     = var.namespace_count >= 1 && var.namespace_count <= 50
+    error_message = "namespace_count must be between 1 and 50."
   }
 }
 
