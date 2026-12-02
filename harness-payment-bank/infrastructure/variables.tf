@@ -95,10 +95,7 @@ variable "namespace_count_input" {
   default     = ""
 
   validation {
-    condition = (
-      var.namespace_count_input == "" ||
-      (can(tonumber(var.namespace_count_input)) && tonumber(var.namespace_count_input) >= 1 && tonumber(var.namespace_count_input) <= 15)
-    )
+    condition     = var.namespace_count_input == "" || can(regex("^(?:[1-9]|1[0-5])$", var.namespace_count_input))
     error_message = "namespace_count_input must be empty or a whole number from 1 to 15."
   }
 }
@@ -159,10 +156,7 @@ variable "node_desired_size_input" {
   default     = ""
 
   validation {
-    condition = (
-      var.node_desired_size_input == "" ||
-      (can(tonumber(var.node_desired_size_input)) && tonumber(var.node_desired_size_input) >= 1 && tonumber(var.node_desired_size_input) <= 50)
-    )
+    condition     = var.node_desired_size_input == "" || can(regex("^(?:[1-9]|[1-4][0-9]|50)$", var.node_desired_size_input))
     error_message = "node_desired_size_input must be empty or a whole number from 1 to 50."
   }
 }
