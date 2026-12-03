@@ -1,8 +1,6 @@
 name: emailservice-mongo-exception
 identity: emailservicemongoexception
-description: Injects MongoDB exceptions on the notification_logs collection of the
-  notification database in the notification-service for 90s affecting 100% of transactions.
-  Validates email status and transaction integrity via gateway-service probes.
+description: Injects MongoDB exceptions on the notification_logs collection of the notification database in the notification-service for 90s affecting 100% of transactions. Validates email status and transaction integrity via gateway-service probes.
 tags:
 - hpb
 kind: ChaosExperimentTemplate
@@ -20,7 +18,7 @@ spec:
     - name: TARGET_WORKLOAD_NAMES
       value: notification-service
     - name: TOTAL_CHAOS_DURATION
-      value: 120
+      value: 180
     - name: DATABASE
       value: notification
     - name: COLLECTION
@@ -38,18 +36,18 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: API_ENDPOINT
       value: http://gateway-service.<+experiment.variables.TARGET_NAMESPACE>:8080
     - name: TOKEN
       value: __BEARER_TOKEN__
+    - name: NAMESPACE
+      value: <+experiment.variables.TARGET_NAMESPACE>
   - name: hpb-transaction-validation-dhq-dhq
     identity: hpb-transaction-validation
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: API_URL_BASE
       value: http://gateway-service.<+experiment.variables.TARGET_NAMESPACE>:8080/api/v1
@@ -57,6 +55,8 @@ spec:
       value: '1'
     - name: AUTH_TOKEN
       value: __BEARER_TOKEN__
+    - name: NAMESPACE
+      value: <+experiment.variables.TARGET_NAMESPACE>
   vertices:
   - name: v-ime
     start:

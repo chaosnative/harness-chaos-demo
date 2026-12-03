@@ -1,0 +1,49 @@
+name: nginx-vm-cpu-hog
+identity: nginxvmcpuhog
+description: Stress tests the Linux VM by applying 100% CPU load across 2 workers for 90s. Validates nginx service health before and after the CPU stress to verify stability under resource pressure.
+tags:
+- onprem
+kind: ChaosExperimentTemplate
+apiVersion: litmuschaos.io/v1beta1
+spec:
+  infraType: Linux
+  faults:
+  - name: linux-cpu-stress-r14
+    identity: linux-cpu-stress
+    revision: v1
+    isEnterprise: true
+    values:
+    - name: LOAD
+      value: 100
+    - name: WORKERS
+      value: 2
+    - name: DURATION
+      value: 90s
+    authEnabled: false
+  probes:
+  - name: nginx-health-check-btm-btm
+    identity: nginx-health-check
+    isEnterprise: false
+    weightage: 10
+    duration: 30s
+    values:
+    - name: URL
+      value: <+input>
+  vertices:
+  - name: v-r2n
+    start:
+      probes:
+      - name: nginx-health-check-btm-btm
+      faults:
+      - name: linux-cpu-stress-r14
+    end: {}
+  - name: v-end
+    start: {}
+    end:
+      probes:
+      - name: nginx-health-check-btm-btm
+      faults:
+      - name: linux-cpu-stress-r14
+  cleanupPolicy: delete
+revision: v1
+isDefault: true

@@ -1,9 +1,6 @@
 name: account-svc-java-method-exception
 identity: accountsvcjavamethodexception
-description: Injects a NullPointerException into the getAccountsByUserId method of
-  com.example.account.service.AccountService for 120s. Validates transaction health,
-  transaction integrity, user account API, and Kafka message error counts across pre-fault,
-  during-fault, and post-fault stages.
+description: Injects a NullPointerException into the getAccountsByUserId method of com.example.account.service.AccountService for 120s. Validates transaction health, transaction integrity, user account API, and Kafka message error counts across pre-fault, during-fault, and post-fault stages.
 tags:
 - hpb
 kind: ChaosExperimentTemplate
@@ -39,7 +36,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: AUTH_CREDENTIALS
       value: __BEARER_TOKEN__
@@ -50,7 +46,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: URL
       value: http://gateway-service.<+experiment.variables.TARGET_NAMESPACE>:8080/api/v1/transactions/account/1?page=0&size=20&sort=createdAt,desc
@@ -61,7 +56,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: AUTH_CREDENTIALS
       value: __BEARER_TOKEN__
@@ -72,7 +66,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 90s
-    enableDataCollection: false
     values:
     - name: API_URL_BASE
       value: http://gateway-service.<+experiment.variables.TARGET_NAMESPACE>:8080/api/v1
@@ -80,12 +73,13 @@ spec:
       value: '1'
     - name: AUTH_TOKEN
       value: __BEARER_TOKEN__
+    - name: NAMESPACE
+      value: <+experiment.variables.TARGET_NAMESPACE>
   - name: banking-user-api-check-atm-atm
     identity: banking-user-api-check
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: AUTH_CREDENTIALS
       value: __BEARER_TOKEN__
@@ -96,7 +90,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: PROMETHEUSPROBEINPUTS_CONNECTORID
       value: <+input>

@@ -1,0 +1,169 @@
+{
+  "identity": "hpb-transaction-load-validation",
+  "name": "hpb-transaction-load-validation",
+  "description": "",
+  "tags": [],
+  "hubRef": "__HUB__",
+  "type": "containerProbe",
+  "infrastructureType": "Kubernetes",
+  "probeProperties": {
+    "containerProbe": {
+      "comparator": {
+        "type": "string",
+        "value": "TRANSACTION SUCCESSFUL",
+        "criteria": "contains"
+      },
+      "image": "docker.io/sagarnewdocker/hpb-load-test:0.0.1",
+      "imagePullPolicy": "Always",
+      "command": [
+        "/bin/sh",
+        "-c"
+      ],
+      "args": "/app/hpb_load_test.py",
+      "env": [
+        {
+          "name": "DURATION_SECONDS",
+          "value": "<+input>"
+        },
+        {
+          "name": "GATEWAY_URL",
+          "value": "<+input>"
+        },
+        {
+          "name": "RATE",
+          "value": "<+input>"
+        },
+        {
+          "name": "VERIFY_TIMEOUT",
+          "value": "<+input>"
+        },
+        {
+          "name": "VERIFY_INTERVAL",
+          "value": "<+input>"
+        }
+      ],
+      "namespace": "<+input>",
+      "serviceAccountName": "default",
+      "affinity": {},
+      "hostNetwork": false,
+      "hostPID": false,
+      "hostIPC": false
+    }
+  },
+  "runProperties": {
+    "timeout": "<+input>",
+    "interval": "10s",
+    "attempt": 1,
+    "pollingInterval": "10s",
+    "initialDelay": "1s",
+    "verbosity": "debug"
+  },
+  "variables": [],
+  "inputs": [
+    {
+      "name": "DURATION_SECONDS",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[0].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "GATEWAY_URL",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[1].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "RATE",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[2].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "VERIFY_TIMEOUT",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[3].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "VERIFY_INTERVAL",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[4].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "NAMESPACE",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.namespace",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": true,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "TIMEOUT",
+      "value": "<+input>",
+      "path": ".runProperties.timeout",
+      "category": "RunProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": true,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
+}

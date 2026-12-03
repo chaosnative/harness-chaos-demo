@@ -2,21 +2,25 @@
   "identity": "avg-cpu-utilization",
   "name": "avg-cpu-utilization",
   "description": "",
+  "tags": [],
   "hubRef": "__HUB__",
   "type": "apmProbe",
   "infrastructureType": "Kubernetes",
-  "tags": [],
   "probeProperties": {
     "apmProbe": {
       "comparator": {
         "type": "float",
-        "value": "4",
+        "value": "500",
         "criteria": "<="
       },
-      "type": "Prometheus",
-      "prometheusProbeInputs": {
-        "connectorID": "<+input>",
-        "query": "sum(rate(container_cpu_usage_seconds_total{namespace=\"<+probe.variables.NAMESPACE>\",pod=~\"<+probe.variables.SERVICE_NAME>-.*\"}[2m]))"
+      "type": "Dynatrace",
+      "dynatraceApmProbeInputs": {
+        "connectorID": "org.workshopdynatrace",
+        "durationInMin": 2,
+        "metrics": {
+          "metricsSelector": "builtin:kubernetes.workload.cpu_usage:filter(and(or(in(\"dt.entity.cloud_application_namespace\",entitySelector(\"type(cloud_application_namespace),entityName.equals(~\"<+probe.variables.NAMESPACE>~\")\"))),or(eq(\"k8s.workload.name\",<+probe.variables.SERVICE_NAME>)),or(eq(\"k8s.cluster.name\",pnc-chaos-workshop)))):splitBy():sort(value(auto,descending)):limit(20)",
+          "entitySelector": "type(CLOUD_APPLICATION)"
+        }
       }
     }
   },
@@ -44,16 +48,34 @@
   ],
   "inputs": [
     {
-      "name": "PROMETHEUSPROBEINPUTS_CONNECTORID",
+      "name": "VARIABLES_NAMESPACE",
       "value": "<+input>",
-      "path": ".probeProperties.apmProbe.prometheusProbeInputs.connectorID",
-      "category": "ProbeProperties",
+      "path": ".variables.[0].value",
+      "category": "Variables",
+      "description": "",
+      "tooltipId": "",
       "type": "String",
+      "stringify": false,
       "required": true,
-      "reference": {
-        "kind": "Connector",
-        "type": "Prometheus"
-      }
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "VARIABLES_SERVICE_NAME",
+      "value": "<+input>",
+      "path": ".variables.[1].value",
+      "category": "Variables",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": true,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
     }
   ]
 }

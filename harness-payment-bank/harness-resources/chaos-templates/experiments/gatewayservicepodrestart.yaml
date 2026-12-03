@@ -1,8 +1,6 @@
 name: gateway-service-pod-restart
 identity: gatewayservicepodrestart
-description: Validates resilience of the gateway-service by deleting 100% of its pods
-  for 120s at 60s intervals. Verifies transaction API health, account listing, and
-  user API availability before, during, and after the fault.
+description: Validates resilience of the gateway-service by deleting 100% of its pods for 120s at 60s intervals. Verifies transaction API health, account listing, and user API availability before, during, and after the fault.
 tags:
 - hpb
 kind: ChaosExperimentTemplate
@@ -34,7 +32,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: URL
       value: http://gateway-service.<+experiment.variables.TARGET_NAMESPACE>:8080/actuator/health
@@ -45,7 +42,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: AUTH_CREDENTIALS
       value: __BEARER_TOKEN__
@@ -56,7 +52,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: URL
       value: http://gateway-service.<+experiment.variables.TARGET_NAMESPACE>:8080/api/v1/transactions/account/1?page=0&size=20&sort=createdAt,desc
@@ -67,7 +62,6 @@ spec:
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
     - name: AUTH_CREDENTIALS
       value: __BEARER_TOKEN__

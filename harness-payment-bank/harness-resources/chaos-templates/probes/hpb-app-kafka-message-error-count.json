@@ -2,10 +2,10 @@
   "identity": "hpb-app-kafka-message-error-count",
   "name": "hpb-app-kafka-message-error-count",
   "description": "",
+  "tags": [],
   "hubRef": "__HUB__",
   "type": "apmProbe",
   "infrastructureType": "Kubernetes",
-  "tags": [],
   "probeProperties": {
     "apmProbe": {
       "comparator": {
@@ -36,14 +36,21 @@
     {
       "name": "PROMETHEUSPROBEINPUTS_CONNECTORID",
       "value": "<+input>",
-      "path": ".probeProperties.apmProbe.prometheusProbeInputs.connectorID",
-      "category": "ProbeProperties",
-      "type": "String",
-      "required": true,
       "reference": {
         "kind": "Connector",
         "type": "Prometheus"
-      }
+      },
+      "path": ".probeProperties.apmProbe.prometheusProbeInputs.connectorID",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
     }
   ]
 }
