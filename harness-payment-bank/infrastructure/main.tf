@@ -967,9 +967,12 @@ module "eks" {
   subnet_ids = module.vpc.private_subnets
 
   # Create after wait_after_eks so destroy order is: EKS → leftover ENI/EBS drain → NAT/VPC.
-  # nlb_quota runs after the quota increase and before this module, so a quota
-  # AWS has not applied yet stops the apply before the node group changes.
-  depends_on = [null_resource.wait_after_eks, null_resource.nlb_quota, terraform_data.preflight]
+  # Do not depend on nlb_quota or preflight. Those change with the namespace
+  # count, and a module that depends on a changing resource reads its data
+  # sources only at apply. That turns the cluster-admin access entry and the
+  # node IAM policy attachments into replacements. The quota check gates the
+  # Service applies below. Plan preconditions still run without this edge.
+  depends_on = [null_resource.wait_after_eks]
 
   cluster_endpoint_public_access           = true
   enable_cluster_creator_admin_permissions = true
@@ -1123,25 +1126,42 @@ EOF
         NEED=0
       fi
       rm -f "$KCFG"
-      QUOTA=$(aws service-quotas get-service-quota \
-        --service-code elasticloadbalancing \
-        --quota-code L-69A177A2 \
-        --region "$REGION" \
-        --query 'Quota.Value' --output text 2>/dev/null || true)
-      if [ -z "$QUOTA" ] || [ "$QUOTA" = "None" ]; then
-        echo "Could not read the NLB quota in $REGION. This apply still needs $NEED network load balancers."
-        exit 1
-      fi
-      QUOTA_INT="$${QUOTA%%.*}"
-      USED=$(aws elbv2 describe-load-balancers --region "$REGION" \
-        --query "length(LoadBalancers[?Type=='network'])" --output text)
-      if [ "$ORPHANS" -gt "$USED" ]; then
-        ORPHANS=$USED
-      fi
-      FREE=$(( QUOTA_INT - USED + ORPHANS ))
-      echo "NLB quota $QUOTA_INT, in use $USED, orphans $ORPHANS, free $FREE, still to create $NEED, requested ${local.nlb_quota_target}"
-      if [ "$FREE" -lt "$NEED" ]; then
-        echo "Network load balancer quota in $REGION is still $QUOTA_INT after the quota update. This apply needs $NEED more (${local.nlb_quota_target} was requested). If AWS Support has to approve the increase, re-run terraform apply after it is approved. No Services were created by this check."
+      # The quota resource can return before GetServiceQuota shows the new
+      # value. Poll instead of failing the apply on that first read. A support
+      # case that is still open after 10 minutes stops here, before any Service.
+      TARGET=${local.nlb_quota_target}
+      ready=false
+      for attempt in $(seq 1 30); do
+        QUOTA=$(aws service-quotas get-service-quota \
+          --service-code elasticloadbalancing \
+          --quota-code L-69A177A2 \
+          --region "$REGION" \
+          --query 'Quota.Value' --output text 2>/dev/null || true)
+        if [ -z "$QUOTA" ] || [ "$QUOTA" = "None" ]; then
+          echo "Could not read the NLB quota in $REGION (attempt $attempt/30). This apply still needs $NEED network load balancers."
+          sleep 20
+          continue
+        fi
+        QUOTA_INT="$${QUOTA%%.*}"
+        USED=$(aws elbv2 describe-load-balancers --region "$REGION" \
+          --query "length(LoadBalancers[?Type=='network'])" --output text 2>/dev/null || echo 0)
+        case "$USED" in
+          ''|*[!0-9]*) USED=0 ;;
+        esac
+        ORPHANS_NOW=$ORPHANS
+        if [ "$ORPHANS_NOW" -gt "$USED" ]; then
+          ORPHANS_NOW=$USED
+        fi
+        FREE=$(( QUOTA_INT - USED + ORPHANS_NOW ))
+        echo "attempt $attempt/30: NLB quota $QUOTA_INT, in use $USED, orphans $ORPHANS_NOW, free $FREE, still to create $NEED, requested $TARGET"
+        if [ "$FREE" -ge "$NEED" ]; then
+          ready=true
+          break
+        fi
+        sleep 20
+      done
+      if [ "$ready" != true ]; then
+        echo "Network load balancer quota in $REGION is still short after 10 minutes. This apply needs $NEED more ($TARGET was requested). If AWS Support has to approve the increase, re-run terraform apply after it is approved. No Services were created by this check."
         exit 1
       fi
     EOT
@@ -1665,7 +1685,7 @@ resource "null_resource" "hpb_cluster_scoped" {
   depends_on = [
     kubernetes_namespace_v1.banking,
     null_resource.wait_ebs_csi,
-    aws_servicequotas_service_quota.nlb,
+    null_resource.nlb_quota,
   ]
 }
 
@@ -1762,7 +1782,7 @@ resource "null_resource" "hpb_apply" {
     null_resource.vpc_cni_warm_ip,
     null_resource.reclaim_residue,
     null_resource.hpb_cluster_scoped,
-    aws_servicequotas_service_quota.nlb,
+    null_resource.nlb_quota,
   ]
 }
 
@@ -2082,43 +2102,70 @@ resource "null_resource" "wait_for_lbs" {
   depends_on = [null_resource.prometheus_namespace_config]
 }
 
+# depends_on cannot use each.key. A precondition reference waits on this
+# namespace only, so banking-11 being created does not hide the hostnames
+# already stored for banking-1 through banking-10.
 data "kubernetes_service_v1" "frontend" {
-  for_each   = local.deploy_namespaces
-  depends_on = [null_resource.wait_for_lbs]
+  for_each = local.deploy_namespaces
 
   metadata {
     name      = local.frontend_deployment
     namespace = each.value
   }
+
+  lifecycle {
+    precondition {
+      condition     = null_resource.wait_for_lbs[each.key].id != ""
+      error_message = "Load balancer wait did not finish for ${each.value}."
+    }
+  }
 }
 
 data "kubernetes_service_v1" "gateway" {
-  for_each   = local.deploy_namespaces
-  depends_on = [null_resource.wait_for_lbs]
+  for_each = local.deploy_namespaces
 
   metadata {
     name      = local.gateway_external_service
     namespace = each.value
   }
+
+  lifecycle {
+    precondition {
+      condition     = null_resource.wait_for_lbs[each.key].id != ""
+      error_message = "Load balancer wait did not finish for ${each.value}."
+    }
+  }
 }
 
 data "kubernetes_service_v1" "grafana" {
-  for_each   = local.deploy_namespaces
-  depends_on = [null_resource.wait_for_lbs]
+  for_each = local.deploy_namespaces
 
   metadata {
     name      = local.grafana_service
     namespace = each.value
   }
+
+  lifecycle {
+    precondition {
+      condition     = null_resource.wait_for_lbs[each.key].id != ""
+      error_message = "Load balancer wait did not finish for ${each.value}."
+    }
+  }
 }
 
 data "kubernetes_service_v1" "prometheus" {
-  for_each   = local.deploy_namespaces
-  depends_on = [null_resource.wait_for_lbs]
+  for_each = local.deploy_namespaces
 
   metadata {
     name      = local.prometheus_service
     namespace = each.value
+  }
+
+  lifecycle {
+    precondition {
+      condition     = null_resource.wait_for_lbs[each.key].id != ""
+      error_message = "Load balancer wait did not finish for ${each.value}."
+    }
   }
 }
 
@@ -2150,11 +2197,6 @@ resource "null_resource" "frontend_gateway_url" {
       kubectl rollout status deployment/${self.triggers.deployment} -n "${self.triggers.namespace}" --timeout=10m
     EOT
   }
-
-  depends_on = [
-    data.kubernetes_service_v1.gateway,
-    data.kubernetes_service_v1.frontend,
-  ]
 }
 
 # -----------------------------------------------------------------------------
