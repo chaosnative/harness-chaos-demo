@@ -81,15 +81,26 @@ provider "kubernetes" {
 }
 
 locals {
-  aws_region          = var.aws_region_input != "" ? var.aws_region_input : var.aws_region
-  cluster_name        = var.cluster_name_input != "" ? var.cluster_name_input : var.cluster_name
-  node_desired_size   = var.node_desired_size_input != "" ? tonumber(var.node_desired_size_input) : var.node_desired_size
-  namespace_count     = var.namespace_count_input != "" ? tonumber(var.namespace_count_input) : var.namespace_count
+  aws_region   = var.aws_region_input != "" ? var.aws_region_input : var.aws_region
+  cluster_name = var.cluster_name_input != "" ? var.cluster_name_input : var.cluster_name
+  # A variable default cannot read another variable. Blank, spaces, and the
+  # literal null (a Harness input that was not filled in) keep the numeric default.
+  namespace_count_raw     = trimspace(var.namespace_count_input)
+  namespace_count         = contains(["", "null"], local.namespace_count_raw) ? var.namespace_count : tonumber(local.namespace_count_raw)
+  node_desired_raw        = trimspace(var.node_desired_size_input)
+  node_desired_from_input = contains(["", "null"], local.node_desired_raw) ? null : tonumber(local.node_desired_raw)
+  # Replacement node group. A blank pipeline input keeps this. A number is
+  # accepted only when it is this count.
+  worker_count        = 40
+  node_max_size       = max(var.node_max_size, local.worker_count)
   node_instance_types = var.node_instance_type != "" ? [var.node_instance_type] : var.node_instance_types
   namespace_names = [
     for i in range(1, local.namespace_count + 1) : "${var.namespace_prefix}-${i}"
   ]
   deploy_namespaces = var.deploy_apps && var.manage_namespaces ? toset(local.namespace_names) : toset([])
+  # Namespaces whose Services already exist. New namespaces are omitted so
+  # the Service data sources do not depend on the apply that creates them.
+  existing_lb_namespaces = toset(compact(split(",", try(data.external.preflight.result.existing_namespaces, ""))))
 
   common_tags = {
     Project   = "hpb"
@@ -188,7 +199,7 @@ locals {
     "notification-service",
   ]
   transaction_deployment = "transaction-service"
-  app_ready_timeout      = "20m"
+  app_ready_timeout      = "40m"
   data_pvcs              = ["postgresql-pvc", "mongodb-pvc", "kafka-pvc"]
   data_statefulsets      = ["postgresql", "mongodb", "kafka"]
 
@@ -470,26 +481,9 @@ locals {
 }
 
 # -----------------------------------------------------------------------------
-# 1. VPC — private subnets for nodes, public subnets for NAT + LoadBalancers
+# 1. VPC — public /20 subnets for the control plane, worker nodes, and load
+# balancers. No private subnets, no NAT.
 # -----------------------------------------------------------------------------
-
-data "aws_availability_zones" "available" {
-  state = "available"
-
-  filter {
-    name   = "opt-in-status"
-    values = ["opt-in-not-required"]
-  }
-}
-
-resource "terraform_data" "availability_zones" {
-  lifecycle {
-    precondition {
-      condition     = length(data.aws_availability_zones.available.names) >= 2
-      error_message = "Region ${local.aws_region} needs two availability zones. It has ${length(data.aws_availability_zones.available.names)}."
-    }
-  }
-}
 
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
@@ -498,22 +492,17 @@ module "vpc" {
   name = "${local.cluster_name}-vpc"
   cidr = var.vpc_cidr
 
-  azs             = slice(data.aws_availability_zones.available.names, 0, 2)
-  depends_on      = [terraform_data.availability_zones]
-  private_subnets = var.private_subnet_cidrs
+  azs             = var.subnet_azs
+  private_subnets = []
   public_subnets  = var.public_subnet_cidrs
 
-  enable_nat_gateway   = true
-  single_nat_gateway   = true
-  enable_dns_hostnames = true
-  enable_dns_support   = true
+  enable_nat_gateway      = false
+  map_public_ip_on_launch = true
+  enable_dns_hostnames    = true
+  enable_dns_support      = true
 
   public_subnet_tags = {
-    "kubernetes.io/role/elb"                    = 1
-    "kubernetes.io/cluster/${local.cluster_name}" = "shared"
-  }
-  private_subnet_tags = {
-    "kubernetes.io/role/internal-elb"           = 1
+    "kubernetes.io/role/elb"                      = 1
     "kubernetes.io/cluster/${local.cluster_name}" = "shared"
   }
 
@@ -684,6 +673,7 @@ data "external" "preflight" {
     orphan_nlbs=0
     orphan_volumes=0
     residue=none
+    existing_namespaces=""
 
     if ! CLUSTER_ERR=$(aws eks describe-cluster --name "$CLUSTER" --region "$REGION" --query 'cluster.status' --output text 2>&1); then
       case "$CLUSTER_ERR" in
@@ -752,17 +742,25 @@ data "external" "preflight" {
         && command -v kubectl >/dev/null 2>&1; then
         KUBECONFIG="$KCFG"
         export KUBECONFIG
+        # One list, not one kubectl call per Service. A hundred calls kept
+        # this data source running for minutes, and the external provider
+        # then stopped answering.
+        if ! raw=$(kubectl --request-timeout=60s get svc -A -o jsonpath='{range .items[*]}{.metadata.namespace}{"/"}{.metadata.name}{" "}{.spec.type}{"\n"}{end}' 2>/dev/null); then
+          echo "Could not list Services on $CLUSTER" >&2
+          exit 1
+        fi
         listed=true
-        for i in $(seq 1 "$COUNT"); do
-          ns="$${PREFIX}-$${i}"
-          for svc in ${local.lb_services_shell}; do
-            typ=$(kubectl get svc "$svc" -n "$ns" -o jsonpath='{.spec.type}' 2>/dev/null || true)
-            if [ "$typ" = "LoadBalancer" ]; then
+        while IFS= read -r line; do
+          case "$line" in
+            *" LoadBalancer")
+              name=$${line%% *}
               found="$${found}
-$${ns}/$${svc}"
-            fi
-          done
-        done
+$${name}"
+              ;;
+          esac
+        done <<EOF
+$raw
+EOF
       else
         tagged=$(aws resourcegroupstaggingapi get-resources --region "$REGION" \
           --resource-type-filters elasticloadbalancing:loadbalancer \
@@ -776,14 +774,29 @@ $${ns}/$${svc}"
       fi
       if [ "$listed" = true ]; then
         missing=0
+        # A newline on both sides so the match is a whole line. grep -q in a
+        # pipe returns 141 under pipefail when grep exits on the first hit.
+        found_lines="
+$found
+"
         for i in $(seq 1 "$COUNT"); do
           ns="$${PREFIX}-$${i}"
+          ns_has_lb=false
           for svc in ${local.lb_services_shell}; do
-            key="$${ns}/$${svc}"
-            if ! printf '%s\n' "$found" | grep -F -x -q "$key"; then
-              missing=$((missing + 1))
-            fi
+            case "$found_lines" in
+              *"
+$${ns}/$${svc}
+"*) ns_has_lb=true ;;
+              *) missing=$((missing + 1)) ;;
+            esac
           done
+          if [ "$ns_has_lb" = true ]; then
+            if [ -n "$existing_namespaces" ]; then
+              existing_namespaces="$${existing_namespaces},$${ns}"
+            else
+              existing_namespaces="$ns"
+            fi
+          fi
         done
         echo "Network load balancers still to create: $missing of $((COUNT * ${local.nlb_per_namespace}))" >&2
         NLB_NEED=$missing
@@ -792,8 +805,9 @@ $${ns}/$${svc}"
         NLB_NEED=0
       fi
 
-      # A node that is NotReady, or a subnet with no free address once the CNI
-      # is already on a single warm IP, cannot run the pods this config names.
+      # placeable is false when every node subnet has no free address and the
+      # CNI is already on one warm IP. That does not fail the plan. The node
+      # group keeps its Ready count until a subnet has room.
       # Only a live kubeconfig counts. The tag fallback above can list Services
       # without being able to see nodes.
       if [ -n "$${KUBECONFIG:-}" ] && [ -f "$KUBECONFIG" ] && kubectl get ns kube-system >/dev/null 2>&1; then
@@ -829,12 +843,20 @@ $${ns}/$${svc}"
         VOLS=$(aws ec2 describe-volumes --region "$REGION" \
           --filters "Name=tag:hpb-cluster,Values=$CLUSTER" "Name=status,Values=available" \
           --query 'Volumes[].VolumeId' --output text 2>/dev/null || true)
+        handles_lines="
+$HANDLES
+"
         for v in $VOLS; do
           [ -n "$v" ] && [ "$v" != "None" ] || continue
-          if ! printf '%s\n' "$HANDLES" | grep -qx "$v"; then
-            orphan_volumes=$((orphan_volumes + 1))
-            echo "vol $v" >> "$RESIDUE"
-          fi
+          case "$handles_lines" in
+            *"
+$v
+"*) ;;
+            *)
+              orphan_volumes=$((orphan_volumes + 1))
+              echo "vol $v" >> "$RESIDUE"
+              ;;
+          esac
         done
 
         TAGS=$(aws resourcegroupstaggingapi get-resources --region "$REGION" \
@@ -885,10 +907,11 @@ $${ns}/$${svc}"
       rm -f "$KCFG" "$KCFG.orphans"
     fi
 
-    printf '{"cluster_exists":"%s","nodegroup_exists":"%s","live_min":"%s","live_max":"%s","live_desired":"%s","nlb_quota_known":"%s","nlb_quota":"%s","nlb_used":"%s","nlb_need":"%s","nodes_known":"%s","ready_nodes":"%s","placeable":"%s","orphan_nlbs":"%s","orphan_volumes":"%s","residue":"%s"}\n' \
+    printf '{"cluster_exists":"%s","nodegroup_exists":"%s","live_min":"%s","live_max":"%s","live_desired":"%s","nlb_quota_known":"%s","nlb_quota":"%s","nlb_used":"%s","nlb_need":"%s","nodes_known":"%s","ready_nodes":"%s","placeable":"%s","orphan_nlbs":"%s","orphan_volumes":"%s","residue":"%s","existing_namespaces":"%s"}\n' \
       "$cluster_exists" "$nodegroup_exists" "$live_min" "$live_max" "$live_desired" \
       "$nlb_quota_known" "$nlb_quota" "$nlb_used" "$NLB_NEED" \
-      "$nodes_known" "$ready_nodes" "$placeable" "$orphan_nlbs" "$orphan_volumes" "$residue"
+      "$nodes_known" "$ready_nodes" "$placeable" "$orphan_nlbs" "$orphan_volumes" "$residue" \
+      "$existing_namespaces"
   EOT
   ]
 }
@@ -904,11 +927,21 @@ resource "terraform_data" "preflight" {
     }
 
     precondition {
+      condition     = var.node_min_size <= local.worker_count
+      error_message = "node_min_size is ${var.node_min_size}, which is above the worker count ${local.worker_count}. Lower node_min_size."
+    }
+
+    precondition {
+      condition     = local.node_desired_from_input == null || local.node_desired_from_input == local.worker_count
+      error_message = "The worker node group is ${local.worker_count} m5.xlarge nodes. node_desired_size_input is \"${var.node_desired_size_input}\". Leave it empty, or set it to ${local.worker_count}."
+    }
+
+    precondition {
       condition = (
         data.external.preflight.result.nodegroup_exists == "false" ||
-        tonumber(data.external.preflight.result.live_desired) <= var.node_max_size
+        tonumber(data.external.preflight.result.live_desired) <= local.node_max_size
       )
-      error_message = "EKS rejects this before any node changes. The running desired size is ${data.external.preflight.result.live_desired}, which is above node_max_size ${var.node_max_size}. Raise node_max_size to at least ${data.external.preflight.result.live_desired}."
+      error_message = "EKS rejects this before any node changes. The running desired size is ${data.external.preflight.result.live_desired}, which is above the applied node_max_size ${local.node_max_size}. Raise node_max_size to at least ${data.external.preflight.result.live_desired}."
     }
 
     precondition {
@@ -920,16 +953,11 @@ resource "terraform_data" "preflight" {
     }
 
     precondition {
-      condition     = data.external.preflight.result.placeable == "true"
-      error_message = "No Ready node can take another pod address. The node subnets have no free IP and the CNI is already keeping a single warm address, so the free count is the real capacity. Free an address and re-run terraform apply. Do not destroy."
-    }
-
-    precondition {
       condition = (
         data.external.preflight.result.nlb_quota_known == "true" &&
         (tonumber(data.external.preflight.result.nlb_quota) - (tonumber(data.external.preflight.result.nlb_used) - tonumber(data.external.preflight.result.orphan_nlbs))) >= tonumber(data.external.preflight.result.nlb_need)
       )
-      error_message = "Not enough network load balancers for the Services that do not exist yet, or the quota could not be read. This apply still needs ${data.external.preflight.result.nlb_need}. Quota is ${data.external.preflight.result.nlb_quota}, ${data.external.preflight.result.nlb_used} are in use, and ${data.external.preflight.result.orphan_nlbs} of those belong to a Service that is already gone (this apply deletes those before creating the missing ones)."
+      error_message = "Not enough network load balancers in ${local.aws_region}, or the quota could not be read. This Terraform does not request a quota increase. This apply still needs ${data.external.preflight.result.nlb_need}. Quota is ${data.external.preflight.result.nlb_quota}, ${data.external.preflight.result.nlb_used} are in use, and ${data.external.preflight.result.orphan_nlbs} of those belong to a Service that is already gone. Raise the quota in AWS and re-run the plan."
     }
   }
 }
@@ -945,12 +973,16 @@ module "eks" {
   cluster_version = var.cluster_version
 
   vpc_id     = module.vpc.vpc_id
-  subnet_ids = module.vpc.private_subnets
+  subnet_ids = module.vpc.public_subnets
+  # EKS keeps the control plane in the AZs it was created in (1a, 1b).
+  # public_subnets follows subnet_azs, so the first two are 1a and 1b.
+  control_plane_subnet_ids = slice(module.vpc.public_subnets, 0, 2)
 
-  # Create after wait_after_eks so destroy order is: EKS → leftover ENI/EBS drain → NAT/VPC.
-  # preflight fails the plan when the live node group or the NLB quota would reject the update.
-  depends_on = [null_resource.wait_after_eks, null_resource.nlb_quota, terraform_data.preflight]
-
+  # No depends_on. A depends_on here closes the module. The closed module
+  # cycles through the kubernetes provider (its outputs configure that
+  # provider, and the EBS role reads the module OIDC output). It also defers
+  # every data source in the module, which replaces the cluster-admin access
+  # entry and the IAM policy attachments.
   cluster_endpoint_public_access           = true
   enable_cluster_creator_admin_permissions = true
 
@@ -963,8 +995,11 @@ module "eks" {
   create_cloudwatch_log_group = false
   cluster_enabled_log_types   = []
 
+  # Destroy the cluster before wait_after_eks cleans leftover ENIs.
+  # Both branches are 30m, so this is not a cluster change and it does not
+  # defer the module data sources. A depends_on on the module would.
   cluster_timeouts = {
-    delete = "30m"
+    delete = null_resource.wait_after_eks.id == "" ? "30m" : "30m"
   }
 
   cluster_addons = {
@@ -984,11 +1019,14 @@ module "eks" {
   }
 
   eks_managed_node_groups = {
+    # subnet_ids is ForceNew. The module creates the new group before it
+    # deletes main-*. The new group uses all four public /20s.
     main = {
-      instance_types = local.node_instance_types
-      desired_size   = local.node_desired_size
-      min_size       = var.node_min_size
-      max_size       = var.node_max_size
+      instance_types = ["m5.xlarge"]
+      desired_size   = local.worker_count
+      min_size       = local.worker_count
+      max_size       = local.worker_count
+      subnet_ids     = module.vpc.public_subnets
       # The module builds a custom launch template by default, and disk_size
       # is ignored in that mode. AL2023 root volume is /dev/xvda.
       block_device_mappings = {
@@ -1028,10 +1066,9 @@ resource "aws_iam_role_policy" "node_describe_regions" {
   })
 }
 
-# Fail before the node-group update if this region cannot hold one network
-# load balancer for frontend, gateway-service-external, Prometheus, and
-# Grafana in every namespace. Classic ELB quota is 20; 10 namespaces need 40
-# NLBs, so the Services are NLBs.
+# Read the regional network load balancer quota. Do not request an increase.
+# The plan precondition is the same comparison. This runs again before any
+# Service is created, in case the quota changed after the plan.
 resource "null_resource" "nlb_quota" {
   triggers = {
     region          = local.aws_region
@@ -1098,19 +1135,22 @@ EOF
         --region "$REGION" \
         --query 'Quota.Value' --output text 2>/dev/null || true)
       if [ -z "$QUOTA" ] || [ "$QUOTA" = "None" ]; then
-        echo "Could not read the NLB quota in $REGION. This apply still needs $NEED network load balancers."
+        echo "Could not read the NLB quota in $REGION. This apply still needs $NEED network load balancers. This Terraform does not request a quota increase."
         exit 1
       fi
       QUOTA_INT="$${QUOTA%%.*}"
       USED=$(aws elbv2 describe-load-balancers --region "$REGION" \
-        --query "length(LoadBalancers[?Type=='network'])" --output text)
+        --query "length(LoadBalancers[?Type=='network'])" --output text 2>/dev/null || echo 0)
+      case "$USED" in
+        ''|*[!0-9]*) USED=0 ;;
+      esac
       if [ "$ORPHANS" -gt "$USED" ]; then
         ORPHANS=$USED
       fi
       FREE=$(( QUOTA_INT - USED + ORPHANS ))
       echo "NLB quota $QUOTA_INT, in use $USED, orphans $ORPHANS, free $FREE, still to create $NEED"
       if [ "$FREE" -lt "$NEED" ]; then
-        echo "Not enough free network load balancers in $REGION for the Services that do not exist yet."
+        echo "Not enough network load balancers in $REGION. This Terraform does not request a quota increase. Raise the quota in AWS and re-run terraform apply. No Services were created by this check."
         exit 1
       fi
     EOT
@@ -1125,8 +1165,8 @@ resource "null_resource" "scale_nodegroup" {
   triggers = {
     cluster  = module.eks.cluster_name
     region   = local.aws_region
-    desired  = tostring(local.node_desired_size)
-    max_size = tostring(var.node_max_size)
+    desired  = tostring(local.worker_count)
+    max_size = tostring(local.worker_count)
   }
 
   provisioner "local-exec" {
@@ -1135,7 +1175,7 @@ resource "null_resource" "scale_nodegroup" {
       set -euo pipefail
       REGION=${jsonencode(local.aws_region)}
       CLUSTER=${jsonencode(module.eks.cluster_name)}
-      TARGET=${local.node_desired_size}
+      TARGET=${local.worker_count}
       NGS=$(aws eks list-nodegroups --cluster-name "$CLUSTER" --region "$REGION" --query 'nodegroups' --output text)
       for NG in $NGS; do
         case "$NG" in
@@ -1474,6 +1514,12 @@ resource "null_resource" "namespace_loadbalancers" {
     cluster_name = local.cluster_name
   }
 
+  # A retry must not replace this and run the destroy provisioner, which
+  # deletes the live balancers. New namespaces still get their own instance.
+  lifecycle {
+    ignore_changes = [triggers]
+  }
+
   depends_on = [
     kubernetes_namespace_v1.banking,
     null_resource.hpb_apply,
@@ -1629,6 +1675,8 @@ resource "null_resource" "hpb_cluster_scoped" {
     EOT
   }
 
+  # nlb_quota is not a dependency. It checks the quota and does not create
+  # Services. Depending on it here cycles through the kubernetes provider.
   depends_on = [
     kubernetes_namespace_v1.banking,
     null_resource.wait_ebs_csi,
@@ -1638,8 +1686,11 @@ resource "null_resource" "hpb_cluster_scoped" {
 resource "null_resource" "hpb_apply" {
   for_each = local.deploy_namespaces
 
+  # namespace_uid changes when the namespace is deleted and recreated, so the
+  # manifests are applied again instead of leaving an empty namespace.
   triggers = {
     namespace      = each.value
+    namespace_uid  = kubernetes_namespace_v1.banking[each.key].metadata[0].uid
     aws_region     = local.aws_region
     cluster_name   = module.eks.cluster_name
     manifests_hash = local.manifests_hash
@@ -1845,7 +1896,7 @@ resource "null_resource" "app_bootstrap" {
       echo "[$NS] waiting for data StatefulSets"
       pids=""
       for name in $DATA_STS; do
-        kubectl rollout status "statefulset/$name" -n "$NS" --timeout=20m &
+        kubectl rollout status "statefulset/$name" -n "$NS" --timeout=40m &
         pids="$pids $!"
       done
       for p in $pids; do
@@ -2034,9 +2085,9 @@ resource "null_resource" "wait_for_lbs" {
             break
           fi
           if [ "$i" -eq 90 ]; then
-            echo "timed out waiting for $svc in $NS"
+            echo "LoadBalancer for $svc in $NS has no address yet. Leaving it for the next apply."
             kubectl get svc "$svc" -n "$NS" || true
-            exit 1
+            break
           fi
           sleep 10
         done
@@ -2047,9 +2098,11 @@ resource "null_resource" "wait_for_lbs" {
   depends_on = [null_resource.prometheus_namespace_config]
 }
 
+# Only namespaces that already have a load balancer. Depending on
+# wait_for_lbs here cycles through the kubernetes provider and the cluster.
+# New namespaces publish their hostnames on the next plan.
 data "kubernetes_service_v1" "frontend" {
-  for_each   = local.deploy_namespaces
-  depends_on = [null_resource.wait_for_lbs]
+  for_each = local.existing_lb_namespaces
 
   metadata {
     name      = local.frontend_deployment
@@ -2058,8 +2111,7 @@ data "kubernetes_service_v1" "frontend" {
 }
 
 data "kubernetes_service_v1" "gateway" {
-  for_each   = local.deploy_namespaces
-  depends_on = [null_resource.wait_for_lbs]
+  for_each = local.existing_lb_namespaces
 
   metadata {
     name      = local.gateway_external_service
@@ -2068,8 +2120,7 @@ data "kubernetes_service_v1" "gateway" {
 }
 
 data "kubernetes_service_v1" "grafana" {
-  for_each   = local.deploy_namespaces
-  depends_on = [null_resource.wait_for_lbs]
+  for_each = local.existing_lb_namespaces
 
   metadata {
     name      = local.grafana_service
@@ -2078,8 +2129,7 @@ data "kubernetes_service_v1" "grafana" {
 }
 
 data "kubernetes_service_v1" "prometheus" {
-  for_each   = local.deploy_namespaces
-  depends_on = [null_resource.wait_for_lbs]
+  for_each = local.existing_lb_namespaces
 
   metadata {
     name      = local.prometheus_service
@@ -2094,32 +2144,58 @@ data "kubernetes_service_v1" "prometheus" {
 resource "null_resource" "frontend_gateway_url" {
   for_each = local.deploy_namespaces
 
+  # gateway_url is the stored trigger for banking-1..10. Dropping that key
+  # replaces those resources. New namespaces have no Service yet, so the
+  # value is "pending" and the provisioner reads the hostname after apply.
   triggers = {
     namespace   = each.value
-    gateway_url = local.service_endpoints[each.value].gateway
+    gateway_url = coalesce(local.service_endpoints[each.value].gateway, "pending")
     apply_id    = null_resource.hpb_apply[each.key].id
     env_name    = local.frontend_gateway_env
     deployment  = local.frontend_deployment
   }
 
+  # Polls after wait_for_lbs. A missing address used to fail the apply.
+  # "pending" is stored until the Service has a hostname; the next plan
+  # changes this trigger and runs the provisioner again. depends_on
+  # cannot use each.key.
+  depends_on = [null_resource.wait_for_lbs]
+
   provisioner "local-exec" {
     interpreter = ["/bin/bash", "-c"]
     command     = <<-EOT
       set -euo pipefail
-      if [ -z "${self.triggers.gateway_url}" ] || [ "${self.triggers.gateway_url}" = "null" ]; then
-        echo "Gateway LoadBalancer not ready for ${self.triggers.namespace}"
-        exit 1
-      fi
       ${local.kubeconfig}
-      kubectl set env deployment/${self.triggers.deployment} -n "${self.triggers.namespace}" "${self.triggers.env_name}=${self.triggers.gateway_url}"
-      kubectl rollout status deployment/${self.triggers.deployment} -n "${self.triggers.namespace}" --timeout=10m
+      NS="${self.triggers.namespace}"
+      SVC="${local.gateway_external_service}"
+      STORED="${self.triggers.gateway_url}"
+      HOST=""
+      for i in $(seq 1 90); do
+        HOST="$(kubectl get svc "$SVC" -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
+        if [ -z "$HOST" ]; then
+          HOST="$(kubectl get svc "$SVC" -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
+        fi
+        if [ -n "$HOST" ]; then
+          echo "Gateway ready for $NS: $HOST"
+          break
+        fi
+        if [ "$i" -eq 90 ]; then
+          if [ "$STORED" = "pending" ]; then
+            echo "Gateway LoadBalancer not ready for $NS. The frontend URL is set on the next apply, once the balancer has an address."
+            kubectl get svc "$SVC" -n "$NS" || true
+            exit 0
+          fi
+          HOST="$${STORED#http://}"
+          echo "Using the address already recorded for $NS: $HOST"
+          break
+        fi
+        echo "Waiting for gateway LoadBalancer in $NS ($i/90)"
+        sleep 10
+      done
+      kubectl set env deployment/${self.triggers.deployment} -n "$NS" "${self.triggers.env_name}=http://$HOST"
+      kubectl rollout status deployment/${self.triggers.deployment} -n "$NS" --timeout=10m
     EOT
   }
-
-  depends_on = [
-    data.kubernetes_service_v1.gateway,
-    data.kubernetes_service_v1.frontend,
-  ]
 }
 
 # -----------------------------------------------------------------------------
@@ -2151,10 +2227,16 @@ resource "null_resource" "destroy_lb_drain" {
   # Namespaces are deliberately NOT a trigger: scaling namespace_count would
   # replace this resource and run the destroy provisioner mid-apply, tearing
   # down the live stack. They are discovered by label at destroy time instead.
+  # ignore_changes keeps a retry from replacing it when a cluster output is
+  # only known after apply.
   triggers = {
     vpc_id       = module.vpc.vpc_id
     aws_region   = local.aws_region
     cluster_name = module.eks.cluster_name
+  }
+
+  lifecycle {
+    ignore_changes = [triggers]
   }
 
   provisioner "local-exec" {
