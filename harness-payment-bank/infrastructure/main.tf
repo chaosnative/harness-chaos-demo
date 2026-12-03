@@ -509,6 +509,14 @@ module "vpc" {
   tags = local.common_tags
 }
 
+# Orders the EKS cluster's destroy before wait_after_eks. input comes from
+# config, so the cluster timeout is known at plan even when wait_after_eks is
+# new; output and wait_after_eks.id are not.
+resource "terraform_data" "eks_delete_timeout" {
+  input      = "30m"
+  depends_on = [null_resource.wait_after_eks]
+}
+
 # Destroyed after EKS and before the VPC module (NAT, subnets, IGW, VPC).
 # EKS/CNI/ELB ENIs are not Terraform resources; they must be gone or subnet
 # delete fails and the NAT/VPC are left behind.
@@ -995,11 +1003,11 @@ module "eks" {
   create_cloudwatch_log_group = false
   cluster_enabled_log_types   = []
 
-  # Destroy the cluster before wait_after_eks cleans leftover ENIs.
-  # Both branches are 30m, so this is not a cluster change and it does not
-  # defer the module data sources. A depends_on on the module would.
+  # Destroy the cluster before wait_after_eks cleans leftover ENIs. The value
+  # comes through eks_delete_timeout so it is known at plan time on an empty
+  # state. A depends_on on the module would defer the module data sources.
   cluster_timeouts = {
-    delete = null_resource.wait_after_eks.id == "" ? "30m" : "30m"
+    delete = terraform_data.eks_delete_timeout.input
   }
 
   cluster_addons = {
