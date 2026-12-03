@@ -4,10 +4,10 @@
 # Override any value in Harness with TF_VAR_<name>, for example:
 # TF_VAR_cluster_name, TF_VAR_namespace_prefix, TF_VAR_namespace_count.
 #
-# AWS credentials must allow VPC, EKS, IAM roles/policies, ELB, EBS, and
-# Service Quotas (elasticloadbalancing L-69A177A2). An ECR-only CI user
-# (for example harness-aws-ecr-prod-ci-rw) will fail on ec2:CreateVpc and
-# iam:CreatePolicy.
+# AWS credentials must allow VPC, EKS, IAM roles/policies, ELB, and EBS, and
+# must be able to read the network load balancer quota. This Terraform does
+# not request a quota increase. An ECR-only CI user (for example
+# harness-aws-ecr-prod-ci-rw) will fail on ec2:CreateVpc and iam:CreatePolicy.
 
 # --- Cluster ---
 
