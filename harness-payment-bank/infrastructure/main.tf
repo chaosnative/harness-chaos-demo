@@ -85,11 +85,18 @@ locals {
   cluster_name = var.cluster_name_input != "" ? var.cluster_name_input : var.cluster_name
   # A variable default cannot read another variable. Blank, spaces, and the
   # literal null (a Harness input that was not filled in) keep the numeric default.
-  namespace_count_raw = trimspace(var.namespace_count_input)
-  namespace_count = contains(["", "null"], local.namespace_count_raw) ? var.namespace_count : tonumber(local.namespace_count_raw)
-  node_desired_raw    = trimspace(var.node_desired_size_input)
+  namespace_count_raw     = trimspace(var.namespace_count_input)
+  namespace_count         = contains(["", "null"], local.namespace_count_raw) ? var.namespace_count : tonumber(local.namespace_count_raw)
+  node_desired_raw        = trimspace(var.node_desired_size_input)
   node_desired_from_input = contains(["", "null"], local.node_desired_raw) ? null : tonumber(local.node_desired_raw)
-  node_desired_size   = 2 * local.namespace_count
+  node_desired_size       = 2 * local.namespace_count
+  # A full subnet cannot take the extra nodes. Hold the Ready count so this
+  # apply does not raise desired size into InsufficientFreeAddresses.
+  # scale_nodegroup is what changes desired; the EKS module ignores it on update.
+  node_desired_target = (
+    try(data.external.preflight.result.placeable, "true") == "false" &&
+    tonumber(try(data.external.preflight.result.ready_nodes, "0")) > 0
+  ) ? tonumber(data.external.preflight.result.ready_nodes) : local.node_desired_size
   node_max_size       = max(var.node_max_size, local.node_desired_size)
   node_instance_types = var.node_instance_type != "" ? [var.node_instance_type] : var.node_instance_types
   namespace_names = [
@@ -518,11 +525,11 @@ module "vpc" {
   enable_dns_support   = true
 
   public_subnet_tags = {
-    "kubernetes.io/role/elb"                    = 1
+    "kubernetes.io/role/elb"                      = 1
     "kubernetes.io/cluster/${local.cluster_name}" = "shared"
   }
   private_subnet_tags = {
-    "kubernetes.io/role/internal-elb"           = 1
+    "kubernetes.io/role/internal-elb"             = 1
     "kubernetes.io/cluster/${local.cluster_name}" = "shared"
   }
 
@@ -825,8 +832,9 @@ $${ns}/$${svc}
         NLB_NEED=0
       fi
 
-      # A node that is NotReady, or a subnet with no free address once the CNI
-      # is already on a single warm IP, cannot run the pods this config names.
+      # placeable is false when every node subnet has no free address and the
+      # CNI is already on one warm IP. That does not fail the plan. The node
+      # group keeps its Ready count until a subnet has room.
       # Only a live kubeconfig counts. The tag fallback above can list Services
       # without being able to see nodes.
       if [ -n "$${KUBECONFIG:-}" ] && [ -f "$KUBECONFIG" ] && kubectl get ns kube-system >/dev/null 2>&1; then
@@ -969,11 +977,6 @@ resource "terraform_data" "preflight" {
         tonumber(data.external.preflight.result.ready_nodes) > 0
       )
       error_message = "Every node is NotReady, so a pod named by this config cannot start. Re-run terraform apply after a node is Ready. Do not destroy."
-    }
-
-    precondition {
-      condition     = data.external.preflight.result.placeable == "true"
-      error_message = "No Ready node can take another pod address. The node subnets have no free IP and the CNI is already keeping a single warm address, so the free count is the real capacity. Free an address and re-run terraform apply. Do not destroy."
     }
 
     precondition {
@@ -1183,7 +1186,7 @@ resource "null_resource" "scale_nodegroup" {
   triggers = {
     cluster  = module.eks.cluster_name
     region   = local.aws_region
-    desired  = tostring(local.node_desired_size)
+    desired  = tostring(local.node_desired_target)
     max_size = tostring(local.node_max_size)
   }
 
@@ -1193,7 +1196,7 @@ resource "null_resource" "scale_nodegroup" {
       set -euo pipefail
       REGION=${jsonencode(local.aws_region)}
       CLUSTER=${jsonencode(module.eks.cluster_name)}
-      TARGET=${local.node_desired_size}
+      TARGET=${local.node_desired_target}
       NGS=$(aws eks list-nodegroups --cluster-name "$CLUSTER" --region "$REGION" --query 'nodegroups' --output text)
       for NG in $NGS; do
         case "$NG" in
@@ -1530,6 +1533,12 @@ resource "null_resource" "namespace_loadbalancers" {
     namespace    = each.value
     aws_region   = local.aws_region
     cluster_name = local.cluster_name
+  }
+
+  # A retry must not replace this and run the destroy provisioner, which
+  # deletes the live balancers. New namespaces still get their own instance.
+  lifecycle {
+    ignore_changes = [triggers]
   }
 
   depends_on = [
@@ -2094,9 +2103,9 @@ resource "null_resource" "wait_for_lbs" {
             break
           fi
           if [ "$i" -eq 90 ]; then
-            echo "timed out waiting for $svc in $NS"
+            echo "LoadBalancer for $svc in $NS has no address yet. Leaving it for the next apply."
             kubectl get svc "$svc" -n "$NS" || true
-            exit 1
+            break
           fi
           sleep 10
         done
@@ -2164,20 +2173,43 @@ resource "null_resource" "frontend_gateway_url" {
     deployment  = local.frontend_deployment
   }
 
+  # Polls after wait_for_lbs. A missing address used to fail the apply.
+  # "pending" is stored until the Service has a hostname; the next plan
+  # changes this trigger and runs the provisioner again. depends_on
+  # cannot use each.key.
+  depends_on = [null_resource.wait_for_lbs]
+
   provisioner "local-exec" {
     interpreter = ["/bin/bash", "-c"]
     command     = <<-EOT
       set -euo pipefail
       ${local.kubeconfig}
       NS="${self.triggers.namespace}"
-      HOST="$(kubectl get svc ${local.gateway_external_service} -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
-      if [ -z "$HOST" ]; then
-        HOST="$(kubectl get svc ${local.gateway_external_service} -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
-      fi
-      if [ -z "$HOST" ]; then
-        echo "Gateway LoadBalancer not ready for $NS"
-        exit 1
-      fi
+      SVC="${local.gateway_external_service}"
+      STORED="${self.triggers.gateway_url}"
+      HOST=""
+      for i in $(seq 1 90); do
+        HOST="$(kubectl get svc "$SVC" -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].hostname}' 2>/dev/null || true)"
+        if [ -z "$HOST" ]; then
+          HOST="$(kubectl get svc "$SVC" -n "$NS" -o jsonpath='{.status.loadBalancer.ingress[0].ip}' 2>/dev/null || true)"
+        fi
+        if [ -n "$HOST" ]; then
+          echo "Gateway ready for $NS: $HOST"
+          break
+        fi
+        if [ "$i" -eq 90 ]; then
+          if [ "$STORED" = "pending" ]; then
+            echo "Gateway LoadBalancer not ready for $NS. The frontend URL is set on the next apply, once the balancer has an address."
+            kubectl get svc "$SVC" -n "$NS" || true
+            exit 0
+          fi
+          HOST="$${STORED#http://}"
+          echo "Using the address already recorded for $NS: $HOST"
+          break
+        fi
+        echo "Waiting for gateway LoadBalancer in $NS ($i/90)"
+        sleep 10
+      done
       kubectl set env deployment/${self.triggers.deployment} -n "$NS" "${self.triggers.env_name}=http://$HOST"
       kubectl rollout status deployment/${self.triggers.deployment} -n "$NS" --timeout=10m
     EOT
@@ -2213,10 +2245,16 @@ resource "null_resource" "destroy_lb_drain" {
   # Namespaces are deliberately NOT a trigger: scaling namespace_count would
   # replace this resource and run the destroy provisioner mid-apply, tearing
   # down the live stack. They are discovered by label at destroy time instead.
+  # ignore_changes keeps a retry from replacing it when a cluster output is
+  # only known after apply.
   triggers = {
     vpc_id       = module.vpc.vpc_id
     aws_region   = local.aws_region
     cluster_name = module.eks.cluster_name
+  }
+
+  lifecycle {
+    ignore_changes = [triggers]
   }
 
   provisioner "local-exec" {
