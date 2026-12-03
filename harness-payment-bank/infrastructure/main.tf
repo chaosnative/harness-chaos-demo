@@ -81,11 +81,23 @@ provider "kubernetes" {
 }
 
 locals {
-  aws_region          = var.aws_region_input != "" ? var.aws_region_input : var.aws_region
-  cluster_name        = var.cluster_name_input != "" ? var.cluster_name_input : var.cluster_name
-  node_desired_size   = var.node_desired_size_input != "" ? tonumber(var.node_desired_size_input) : var.node_desired_size
-  namespace_count     = var.namespace_count_input != "" ? tonumber(var.namespace_count_input) : var.namespace_count
+  aws_region   = var.aws_region_input != "" ? var.aws_region_input : var.aws_region
+  cluster_name = var.cluster_name_input != "" ? var.cluster_name_input : var.cluster_name
+  # A variable default cannot read another variable. Blank, spaces, and the
+  # literal null (a Harness input that was not filled in) keep the numeric default.
+  namespace_count_raw = trimspace(var.namespace_count_input)
+  namespace_count = contains(["", "null"], local.namespace_count_raw) ? var.namespace_count : tonumber(local.namespace_count_raw)
+  node_desired_raw    = trimspace(var.node_desired_size_input)
+  node_desired_from_input = contains(["", "null"], local.node_desired_raw) ? null : tonumber(local.node_desired_raw)
+  node_desired_size   = 2 * local.namespace_count
+  node_max_size       = max(var.node_max_size, local.node_desired_size)
   node_instance_types = var.node_instance_type != "" ? [var.node_instance_type] : var.node_instance_types
+  # Balancers that will still exist after this apply: every network load
+  # balancer in the region, minus orphans this apply deletes, plus the
+  # Services that are not load balancers yet. Never request a lower quota.
+  nlb_quota_live    = tonumber(data.external.preflight.result.nlb_quota)
+  nlb_quota_request = tonumber(data.external.preflight.result.nlb_used) - tonumber(data.external.preflight.result.orphan_nlbs) + tonumber(data.external.preflight.result.nlb_need)
+  nlb_quota_target  = max(local.nlb_quota_live, local.nlb_quota_request)
   namespace_names = [
     for i in range(1, local.namespace_count + 1) : "${var.namespace_prefix}-${i}"
   ]
@@ -904,11 +916,21 @@ resource "terraform_data" "preflight" {
     }
 
     precondition {
+      condition     = var.node_min_size <= local.node_desired_size
+      error_message = "node_min_size is ${var.node_min_size}, which is above the worker count ${local.node_desired_size} (twice ${local.namespace_count} namespaces). Lower node_min_size."
+    }
+
+    precondition {
+      condition     = local.node_desired_from_input == null || local.node_desired_from_input == local.node_desired_size
+      error_message = "The worker count is twice the namespace count: ${local.node_desired_size} for ${local.namespace_count} namespaces. node_desired_size_input is \"${var.node_desired_size_input}\". Leave it empty, or set it to ${local.node_desired_size}."
+    }
+
+    precondition {
       condition = (
         data.external.preflight.result.nodegroup_exists == "false" ||
-        tonumber(data.external.preflight.result.live_desired) <= var.node_max_size
+        tonumber(data.external.preflight.result.live_desired) <= local.node_max_size
       )
-      error_message = "EKS rejects this before any node changes. The running desired size is ${data.external.preflight.result.live_desired}, which is above node_max_size ${var.node_max_size}. Raise node_max_size to at least ${data.external.preflight.result.live_desired}."
+      error_message = "EKS rejects this before any node changes. The running desired size is ${data.external.preflight.result.live_desired}, which is above the applied node_max_size ${local.node_max_size}. Raise node_max_size to at least ${data.external.preflight.result.live_desired}."
     }
 
     precondition {
@@ -925,11 +947,8 @@ resource "terraform_data" "preflight" {
     }
 
     precondition {
-      condition = (
-        data.external.preflight.result.nlb_quota_known == "true" &&
-        (tonumber(data.external.preflight.result.nlb_quota) - (tonumber(data.external.preflight.result.nlb_used) - tonumber(data.external.preflight.result.orphan_nlbs))) >= tonumber(data.external.preflight.result.nlb_need)
-      )
-      error_message = "Not enough network load balancers for the Services that do not exist yet, or the quota could not be read. This apply still needs ${data.external.preflight.result.nlb_need}. Quota is ${data.external.preflight.result.nlb_quota}, ${data.external.preflight.result.nlb_used} are in use, and ${data.external.preflight.result.orphan_nlbs} of those belong to a Service that is already gone (this apply deletes those before creating the missing ones)."
+      condition     = data.external.preflight.result.nlb_quota_known == "true" && local.nlb_quota_target >= local.nlb_quota_request
+      error_message = "Could not read the network load balancer quota in ${local.aws_region}. This apply still needs ${data.external.preflight.result.nlb_need} new balancers (${data.external.preflight.result.nlb_used} are in use, ${data.external.preflight.result.orphan_nlbs} of those are orphans). The plan does not create Services until that quota can be read."
     }
   }
 }
@@ -948,7 +967,8 @@ module "eks" {
   subnet_ids = module.vpc.private_subnets
 
   # Create after wait_after_eks so destroy order is: EKS → leftover ENI/EBS drain → NAT/VPC.
-  # preflight fails the plan when the live node group or the NLB quota would reject the update.
+  # nlb_quota runs after the quota increase and before this module, so a quota
+  # AWS has not applied yet stops the apply before the node group changes.
   depends_on = [null_resource.wait_after_eks, null_resource.nlb_quota, terraform_data.preflight]
 
   cluster_endpoint_public_access           = true
@@ -988,7 +1008,7 @@ module "eks" {
       instance_types = local.node_instance_types
       desired_size   = local.node_desired_size
       min_size       = var.node_min_size
-      max_size       = var.node_max_size
+      max_size       = local.node_max_size
       # The module builds a custom launch template by default, and disk_size
       # is ignored in that mode. AL2023 root volume is /dev/xvda.
       block_device_mappings = {
@@ -1028,10 +1048,21 @@ resource "aws_iam_role_policy" "node_describe_regions" {
   })
 }
 
-# Fail before the node-group update if this region cannot hold one network
-# load balancer for frontend, gateway-service-external, Prometheus, and
-# Grafana in every namespace. Classic ELB quota is 20; 10 namespaces need 40
-# NLBs, so the Services are NLBs.
+# Raise the regional network load balancer quota before any Service is created.
+# value is every network load balancer that will remain, and it is never lower
+# than the live quota. AWS rejects a decrease. Removing this resource from
+# state does not lower the quota. An increase AWS can approve finishes in this
+# apply. An increase that opens a support case waits, then this apply fails,
+# and the Services are not created. Re-run after the case is approved.
+resource "aws_servicequotas_service_quota" "nlb" {
+  count        = local.nlb_quota_target > local.nlb_quota_live ? 1 : 0
+  quota_code   = "L-69A177A2"
+  service_code = "elasticloadbalancing"
+  value        = local.nlb_quota_target
+}
+
+# Re-read the quota after the increase. A support case that has not been
+# approved still fails here, before the node group and before any Service.
 resource "null_resource" "nlb_quota" {
   triggers = {
     region          = local.aws_region
@@ -1108,13 +1139,15 @@ EOF
         ORPHANS=$USED
       fi
       FREE=$(( QUOTA_INT - USED + ORPHANS ))
-      echo "NLB quota $QUOTA_INT, in use $USED, orphans $ORPHANS, free $FREE, still to create $NEED"
+      echo "NLB quota $QUOTA_INT, in use $USED, orphans $ORPHANS, free $FREE, still to create $NEED, requested ${local.nlb_quota_target}"
       if [ "$FREE" -lt "$NEED" ]; then
-        echo "Not enough free network load balancers in $REGION for the Services that do not exist yet."
+        echo "Network load balancer quota in $REGION is still $QUOTA_INT after the quota update. This apply needs $NEED more (${local.nlb_quota_target} was requested). If AWS Support has to approve the increase, re-run terraform apply after it is approved. No Services were created by this check."
         exit 1
       fi
     EOT
   }
+
+  depends_on = [aws_servicequotas_service_quota.nlb]
 }
 
 # The EKS module ignores scaling_config.desired_size on update, and EKS
@@ -1126,7 +1159,7 @@ resource "null_resource" "scale_nodegroup" {
     cluster  = module.eks.cluster_name
     region   = local.aws_region
     desired  = tostring(local.node_desired_size)
-    max_size = tostring(var.node_max_size)
+    max_size = tostring(local.node_max_size)
   }
 
   provisioner "local-exec" {
@@ -1632,6 +1665,7 @@ resource "null_resource" "hpb_cluster_scoped" {
   depends_on = [
     kubernetes_namespace_v1.banking,
     null_resource.wait_ebs_csi,
+    aws_servicequotas_service_quota.nlb,
   ]
 }
 
@@ -1728,6 +1762,7 @@ resource "null_resource" "hpb_apply" {
     null_resource.vpc_cni_warm_ip,
     null_resource.reclaim_residue,
     null_resource.hpb_cluster_scoped,
+    aws_servicequotas_service_quota.nlb,
   ]
 }
 

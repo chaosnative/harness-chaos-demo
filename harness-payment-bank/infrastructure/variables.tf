@@ -4,9 +4,10 @@
 # Override any value in Harness with TF_VAR_<name>, for example:
 # TF_VAR_cluster_name, TF_VAR_namespace_prefix, TF_VAR_namespace_count.
 #
-# AWS credentials must allow VPC, EKS, IAM roles/policies, ELB, and EBS.
-# An ECR-only CI user (for example harness-aws-ecr-prod-ci-rw) will fail on
-# ec2:CreateVpc and iam:CreatePolicy.
+# AWS credentials must allow VPC, EKS, IAM roles/policies, ELB, EBS, and
+# Service Quotas (elasticloadbalancing L-69A177A2). An ECR-only CI user
+# (for example harness-aws-ecr-prod-ci-rw) will fail on ec2:CreateVpc and
+# iam:CreatePolicy.
 
 # --- Cluster ---
 
@@ -81,7 +82,7 @@ variable "namespace_prefix" {
 variable "namespace_count" {
   description = "Number of namespaces to create when namespace_count_input is empty. The POC default is 10. The cap is 50."
   type        = number
-  default     = 10
+  default     = 25
 
   validation {
     condition     = var.namespace_count >= 1 && var.namespace_count <= 50
@@ -95,8 +96,10 @@ variable "namespace_count_input" {
   default     = ""
 
   validation {
-    condition = var.namespace_count_input == "" ? true : (
-      tonumber(var.namespace_count_input) >= 1 && tonumber(var.namespace_count_input) <= 50
+    condition = (
+      trimspace(var.namespace_count_input) == "" || trimspace(var.namespace_count_input) == "null"
+    ) ? true : (
+      tonumber(trimspace(var.namespace_count_input)) >= 1 && tonumber(trimspace(var.namespace_count_input)) <= 50
     )
     error_message = "namespace_count_input must be empty or a whole number from 1 to 50."
   }
@@ -142,26 +145,28 @@ variable "node_instance_type" {
 }
 
 variable "node_desired_size" {
-  description = "Desired worker node count when node_desired_size_input is empty. Allowed range is 1 to 50."
+  description = "Not applied. The worker count is twice the namespace count (local.node_desired_size). A variable default cannot read another variable, so this stays a plain number and is ignored."
   type        = number
-  default     = 10
+  default     = 50
 
   validation {
-    condition     = var.node_desired_size >= 1 && var.node_desired_size <= 50
-    error_message = "node_desired_size must be from 1 to 50."
+    condition     = var.node_desired_size >= 1 && var.node_desired_size <= 100
+    error_message = "node_desired_size must be from 1 to 100. The applied worker count is twice the namespace count."
   }
 }
 
 variable "node_desired_size_input" {
-  description = "Optional pipeline value. Empty keeps node_desired_size. Set TF_VAR_node_desired_size_input. A blank input is valid. Allowed range is 1 to 50."
+  description = "Optional pipeline value. Empty, spaces, or the literal null keeps twice the namespace count. A number is accepted only when it equals that count. Set TF_VAR_node_desired_size_input."
   type        = string
   default     = ""
 
   validation {
-    condition = var.node_desired_size_input == "" ? true : (
-      tonumber(var.node_desired_size_input) >= 1 && tonumber(var.node_desired_size_input) <= 50
+    condition = (
+      trimspace(var.node_desired_size_input) == "" || trimspace(var.node_desired_size_input) == "null"
+    ) ? true : (
+      tonumber(trimspace(var.node_desired_size_input)) >= 1 && tonumber(trimspace(var.node_desired_size_input)) <= 100
     )
-    error_message = "node_desired_size_input must be empty or a whole number from 1 to 50."
+    error_message = "node_desired_size_input must be empty or a whole number from 1 to 100."
   }
 }
 
@@ -171,19 +176,19 @@ variable "node_min_size" {
   default     = 1
 
   validation {
-    condition     = var.node_min_size >= 1 && var.node_min_size <= 50
-    error_message = "node_min_size must be from 1 to 50."
+    condition     = var.node_min_size >= 1 && var.node_min_size <= 100
+    error_message = "node_min_size must be from 1 to 100."
   }
 }
 
 variable "node_max_size" {
-  description = "Maximum worker node count. Default 50 so a pipeline desired size up to 50 is legal. Keep this >= node_desired_size >= node_min_size."
+  description = "Maximum worker node count. The applied maximum is at least twice the namespace count, so 50 namespaces can use 100 nodes. Keep this >= node_min_size."
   type        = number
   default     = 50
 
   validation {
-    condition     = var.node_max_size >= 1 && var.node_max_size <= 50 && var.node_max_size >= var.node_min_size
-    error_message = "node_max_size must be from 1 to 50 and at least node_min_size."
+    condition     = var.node_max_size >= 1 && var.node_max_size <= 100 && var.node_max_size >= var.node_min_size
+    error_message = "node_max_size must be from 1 to 100 and at least node_min_size."
   }
 }
 
