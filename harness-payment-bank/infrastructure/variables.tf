@@ -60,15 +60,26 @@ variable "vpc_cidr" {
 }
 
 variable "private_subnet_cidrs" {
-  description = "Private subnet CIDRs for worker nodes"
+  description = "Unused. Worker nodes and load balancers run in the public subnets."
   type        = list(string)
-  default     = ["10.0.1.0/24", "10.0.2.0/24"]
+  default     = []
 }
 
 variable "public_subnet_cidrs" {
-  description = "Public subnet CIDRs for NAT and LoadBalancers"
+  description = "Public /20 subnets for the EKS control plane, worker nodes, and load balancers. Order matches subnet_azs."
   type        = list(string)
-  default     = ["10.0.101.0/24", "10.0.102.0/24"]
+  default     = ["10.0.80.0/20", "10.0.112.0/20", "10.0.128.0/20", "10.0.144.0/20"]
+}
+
+variable "subnet_azs" {
+  description = "Availability zones for public_subnet_cidrs, in the same order."
+  type        = list(string)
+  default     = ["us-east-1a", "us-east-1b", "us-east-1c", "us-east-1d"]
+
+  validation {
+    condition     = length(var.subnet_azs) == length(var.public_subnet_cidrs)
+    error_message = "subnet_azs needs one zone for each entry in public_subnet_cidrs."
+  }
 }
 
 # --- Namespaces ---
@@ -98,7 +109,7 @@ variable "namespace_count_input" {
   validation {
     condition = (
       trimspace(var.namespace_count_input) == "" || trimspace(var.namespace_count_input) == "null"
-    ) ? true : (
+      ) ? true : (
       tonumber(trimspace(var.namespace_count_input)) >= 1 && tonumber(trimspace(var.namespace_count_input)) <= 50
     )
     error_message = "namespace_count_input must be empty or a whole number from 1 to 50."
@@ -145,25 +156,25 @@ variable "node_instance_type" {
 }
 
 variable "node_desired_size" {
-  description = "Not applied. The worker count is twice the namespace count (local.node_desired_size). A variable default cannot read another variable, so this stays a plain number and is ignored."
+  description = "Not applied. The worker node group is 40 m5.xlarge nodes (local.worker_count)."
   type        = number
   default     = 50
 
   validation {
     condition     = var.node_desired_size >= 1 && var.node_desired_size <= 100
-    error_message = "node_desired_size must be from 1 to 100. The applied worker count is twice the namespace count."
+    error_message = "node_desired_size must be from 1 to 100. The applied worker count is 40."
   }
 }
 
 variable "node_desired_size_input" {
-  description = "Optional pipeline value. Empty, spaces, or the literal null keeps twice the namespace count. A number is accepted only when it equals that count. Set TF_VAR_node_desired_size_input."
+  description = "Optional pipeline value. Empty, spaces, or the literal null keeps 40 worker nodes. A number is accepted only when it is 40. Set TF_VAR_node_desired_size_input."
   type        = string
   default     = ""
 
   validation {
     condition = (
       trimspace(var.node_desired_size_input) == "" || trimspace(var.node_desired_size_input) == "null"
-    ) ? true : (
+      ) ? true : (
       tonumber(trimspace(var.node_desired_size_input)) >= 1 && tonumber(trimspace(var.node_desired_size_input)) <= 100
     )
     error_message = "node_desired_size_input must be empty or a whole number from 1 to 100."

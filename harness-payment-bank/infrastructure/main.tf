@@ -89,15 +89,10 @@ locals {
   namespace_count         = contains(["", "null"], local.namespace_count_raw) ? var.namespace_count : tonumber(local.namespace_count_raw)
   node_desired_raw        = trimspace(var.node_desired_size_input)
   node_desired_from_input = contains(["", "null"], local.node_desired_raw) ? null : tonumber(local.node_desired_raw)
-  node_desired_size       = 2 * local.namespace_count
-  # A full subnet cannot take the extra nodes. Hold the Ready count so this
-  # apply does not raise desired size into InsufficientFreeAddresses.
-  # scale_nodegroup is what changes desired; the EKS module ignores it on update.
-  node_desired_target = (
-    try(data.external.preflight.result.placeable, "true") == "false" &&
-    tonumber(try(data.external.preflight.result.ready_nodes, "0")) > 0
-  ) ? tonumber(data.external.preflight.result.ready_nodes) : local.node_desired_size
-  node_max_size       = max(var.node_max_size, local.node_desired_size)
+  # Replacement node group. A blank pipeline input keeps this. A number is
+  # accepted only when it is this count.
+  worker_count        = 40
+  node_max_size       = max(var.node_max_size, local.worker_count)
   node_instance_types = var.node_instance_type != "" ? [var.node_instance_type] : var.node_instance_types
   namespace_names = [
     for i in range(1, local.namespace_count + 1) : "${var.namespace_prefix}-${i}"
@@ -204,7 +199,7 @@ locals {
     "notification-service",
   ]
   transaction_deployment = "transaction-service"
-  app_ready_timeout      = "20m"
+  app_ready_timeout      = "40m"
   data_pvcs              = ["postgresql-pvc", "mongodb-pvc", "kafka-pvc"]
   data_statefulsets      = ["postgresql", "mongodb", "kafka"]
 
@@ -486,26 +481,9 @@ locals {
 }
 
 # -----------------------------------------------------------------------------
-# 1. VPC — private subnets for nodes, public subnets for NAT + LoadBalancers
+# 1. VPC — public /20 subnets for the control plane, worker nodes, and load
+# balancers. No private subnets, no NAT.
 # -----------------------------------------------------------------------------
-
-data "aws_availability_zones" "available" {
-  state = "available"
-
-  filter {
-    name   = "opt-in-status"
-    values = ["opt-in-not-required"]
-  }
-}
-
-resource "terraform_data" "availability_zones" {
-  lifecycle {
-    precondition {
-      condition     = length(data.aws_availability_zones.available.names) >= 2
-      error_message = "Region ${local.aws_region} needs two availability zones. It has ${length(data.aws_availability_zones.available.names)}."
-    }
-  }
-}
 
 module "vpc" {
   source  = "terraform-aws-modules/vpc/aws"
@@ -514,22 +492,17 @@ module "vpc" {
   name = "${local.cluster_name}-vpc"
   cidr = var.vpc_cidr
 
-  azs             = slice(data.aws_availability_zones.available.names, 0, 2)
-  depends_on      = [terraform_data.availability_zones]
-  private_subnets = var.private_subnet_cidrs
+  azs             = var.subnet_azs
+  private_subnets = []
   public_subnets  = var.public_subnet_cidrs
 
-  enable_nat_gateway   = true
-  single_nat_gateway   = true
-  enable_dns_hostnames = true
-  enable_dns_support   = true
+  enable_nat_gateway      = false
+  map_public_ip_on_launch = true
+  enable_dns_hostnames    = true
+  enable_dns_support      = true
 
   public_subnet_tags = {
     "kubernetes.io/role/elb"                      = 1
-    "kubernetes.io/cluster/${local.cluster_name}" = "shared"
-  }
-  private_subnet_tags = {
-    "kubernetes.io/role/internal-elb"             = 1
     "kubernetes.io/cluster/${local.cluster_name}" = "shared"
   }
 
@@ -954,13 +927,13 @@ resource "terraform_data" "preflight" {
     }
 
     precondition {
-      condition     = var.node_min_size <= local.node_desired_size
-      error_message = "node_min_size is ${var.node_min_size}, which is above the worker count ${local.node_desired_size} (twice ${local.namespace_count} namespaces). Lower node_min_size."
+      condition     = var.node_min_size <= local.worker_count
+      error_message = "node_min_size is ${var.node_min_size}, which is above the worker count ${local.worker_count}. Lower node_min_size."
     }
 
     precondition {
-      condition     = local.node_desired_from_input == null || local.node_desired_from_input == local.node_desired_size
-      error_message = "The worker count is twice the namespace count: ${local.node_desired_size} for ${local.namespace_count} namespaces. node_desired_size_input is \"${var.node_desired_size_input}\". Leave it empty, or set it to ${local.node_desired_size}."
+      condition     = local.node_desired_from_input == null || local.node_desired_from_input == local.worker_count
+      error_message = "The worker node group is ${local.worker_count} m5.xlarge nodes. node_desired_size_input is \"${var.node_desired_size_input}\". Leave it empty, or set it to ${local.worker_count}."
     }
 
     precondition {
@@ -1000,7 +973,10 @@ module "eks" {
   cluster_version = var.cluster_version
 
   vpc_id     = module.vpc.vpc_id
-  subnet_ids = module.vpc.private_subnets
+  subnet_ids = module.vpc.public_subnets
+  # EKS keeps the control plane in the AZs it was created in (1a, 1b).
+  # public_subnets follows subnet_azs, so the first two are 1a and 1b.
+  control_plane_subnet_ids = slice(module.vpc.public_subnets, 0, 2)
 
   # No depends_on. A depends_on here closes the module. The closed module
   # cycles through the kubernetes provider (its outputs configure that
@@ -1043,11 +1019,14 @@ module "eks" {
   }
 
   eks_managed_node_groups = {
+    # subnet_ids is ForceNew. The module creates the new group before it
+    # deletes main-*. The new group uses all four public /20s.
     main = {
-      instance_types = local.node_instance_types
-      desired_size   = local.node_desired_size
-      min_size       = var.node_min_size
-      max_size       = local.node_max_size
+      instance_types = ["m5.xlarge"]
+      desired_size   = local.worker_count
+      min_size       = local.worker_count
+      max_size       = local.worker_count
+      subnet_ids     = module.vpc.public_subnets
       # The module builds a custom launch template by default, and disk_size
       # is ignored in that mode. AL2023 root volume is /dev/xvda.
       block_device_mappings = {
@@ -1186,8 +1165,8 @@ resource "null_resource" "scale_nodegroup" {
   triggers = {
     cluster  = module.eks.cluster_name
     region   = local.aws_region
-    desired  = tostring(local.node_desired_target)
-    max_size = tostring(local.node_max_size)
+    desired  = tostring(local.worker_count)
+    max_size = tostring(local.worker_count)
   }
 
   provisioner "local-exec" {
@@ -1196,7 +1175,7 @@ resource "null_resource" "scale_nodegroup" {
       set -euo pipefail
       REGION=${jsonencode(local.aws_region)}
       CLUSTER=${jsonencode(module.eks.cluster_name)}
-      TARGET=${local.node_desired_target}
+      TARGET=${local.worker_count}
       NGS=$(aws eks list-nodegroups --cluster-name "$CLUSTER" --region "$REGION" --query 'nodegroups' --output text)
       for NG in $NGS; do
         case "$NG" in
@@ -1707,8 +1686,11 @@ resource "null_resource" "hpb_cluster_scoped" {
 resource "null_resource" "hpb_apply" {
   for_each = local.deploy_namespaces
 
+  # namespace_uid changes when the namespace is deleted and recreated, so the
+  # manifests are applied again instead of leaving an empty namespace.
   triggers = {
     namespace      = each.value
+    namespace_uid  = kubernetes_namespace_v1.banking[each.key].metadata[0].uid
     aws_region     = local.aws_region
     cluster_name   = module.eks.cluster_name
     manifests_hash = local.manifests_hash
@@ -1914,7 +1896,7 @@ resource "null_resource" "app_bootstrap" {
       echo "[$NS] waiting for data StatefulSets"
       pids=""
       for name in $DATA_STS; do
-        kubectl rollout status "statefulset/$name" -n "$NS" --timeout=20m &
+        kubectl rollout status "statefulset/$name" -n "$NS" --timeout=40m &
         pids="$pids $!"
       done
       for p in $pids; do
