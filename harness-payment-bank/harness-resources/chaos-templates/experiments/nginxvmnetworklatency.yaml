@@ -1,0 +1,49 @@
+name: nginx-vm-network-latency
+identity: nginxvmnetworklatency
+description: Injects 4000ms network latency on the ens5 network interface of the Linux VM for 90s. Validates nginx service health before and after the fault to verify tolerance to high network latency.
+tags:
+- onprem
+kind: ChaosExperimentTemplate
+apiVersion: litmuschaos.io/v1beta1
+spec:
+  infraType: Linux
+  faults:
+  - name: linux-network-latency-i50
+    identity: linux-network-latency
+    revision: v1
+    isEnterprise: true
+    values:
+    - name: DURATION
+      value: '90'
+    - name: NETWORK_LATENCY
+      value: 4000
+    - name: NETWORK_INTERFACES
+      value: ens5
+    authEnabled: false
+  probes:
+  - name: nginx-health-check-0xq-0xq
+    identity: nginx-health-check
+    isEnterprise: false
+    weightage: 10
+    duration: 30s
+    values:
+    - name: URL
+      value: <+input>
+  vertices:
+  - name: v-i6g
+    start:
+      probes:
+      - name: nginx-health-check-0xq-0xq
+      faults:
+      - name: linux-network-latency-i50
+    end: {}
+  - name: v-end
+    start: {}
+    end:
+      probes:
+      - name: nginx-health-check-0xq-0xq
+      faults:
+      - name: linux-network-latency-i50
+  cleanupPolicy: delete
+revision: v1
+isDefault: true

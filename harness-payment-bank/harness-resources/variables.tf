@@ -133,13 +133,19 @@ variable "create_organization" {
 }
 
 variable "manage_team_projects" {
-  description = "Retained so existing tfvars still parse. Ignored: projects are always kept. harness_platform_project has prevent_destroy, so terraform destroy does not delete team projects. Scale the banking namespaces down from infrastructure/ with manage_namespaces=false."
+  description = "Retained so existing tfvars still parse. Ignored: there is one project per banking namespace, so projects follow the namespace count. Use remove_all_projects for teardown."
   type        = bool
   default     = true
 }
 
+variable "remove_all_projects" {
+  description = "Teardown switch for the destroy pipeline. true deletes every team project and its Harness resources while the cluster still exists. The workshop org and the org ChaosHub templates are kept."
+  type        = bool
+  default     = false
+}
+
 variable "probe_bearer_token" {
-  description = "Hardcoded onto AUTH_CREDENTIALS / AUTH_TOKEN like PnC. Prometheus connector stays a probe <+input> picker."
+  description = "Replaces __BEARER_TOKEN__ (AUTH_TOKEN / TOKEN) in chaos-templates/ when a missing template is created. Set it as the TF_VAR_probe_bearer_token environment variable; the template step reads it from there. Prometheus connector stays a probe <+input> picker."
   type        = string
   default     = ""
   sensitive   = true
@@ -530,30 +536,12 @@ variable "apply_chaos_install_command" {
 
 # --- Org ChaosHub templates ---
 # Looks up the hub Harness creates with the org (custom-hub-<org_id>).
-# Does not create a ChaosHub. Upserts probes, then actions, then experiment
-# templates from chaos-templates/. source_chaos_* is ignored so apply does
-# not read org PnC.
+# Does not create a ChaosHub. Creates or updates probes, then actions, then experiment
+# templates from chaos-templates/ (the templates of the workshop org). No
+# other org is read. Templates are never deleted.
 
 variable "create_org_chaos_templates" {
-  description = "Upsert probes, actions, and experiment templates onto the org ChaosHub. Probes are created before experiments that reference them. Does not delete templates on destroy."
-  type        = bool
-  default     = true
-}
-
-variable "source_chaos_org_id" {
-  description = "Ignored. Kept so existing tfvars still parse. Apply always upserts chaos-templates/ and does not read org PnC."
-  type        = string
-  default     = ""
-}
-
-variable "source_chaos_hub_identity" {
-  description = "Ignored. Kept so existing tfvars still parse. The workshop hub source is chaos-templates/."
-  type        = string
-  default     = ""
-}
-
-variable "adopt_existing_org_chaos_templates" {
-  description = "Import existing experiment templates by identity from custom-hub-workshop so apply updates them instead of creating duplicates. Set false only when those identities do not exist yet."
+  description = "Create or update the probes, actions, and experiment templates in chaos-templates/ on the org ChaosHub. Editing a file and applying updates that template. Templates are never deleted."
   type        = bool
   default     = true
 }

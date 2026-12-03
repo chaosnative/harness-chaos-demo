@@ -1,0 +1,60 @@
+{
+  "identity": "account-service-latency-check",
+  "name": "account-service-latency-check",
+  "description": "",
+  "tags": [],
+  "hubRef": "__HUB__",
+  "type": "apmProbe",
+  "infrastructureType": "Kubernetes",
+  "probeProperties": {
+    "apmProbe": {
+      "comparator": {
+        "type": "float",
+        "value": "500",
+        "criteria": "<="
+      },
+      "type": "Dynatrace",
+      "dynatraceApmProbeInputs": {
+        "connectorID": "org.workshopdynatrace",
+        "durationInMin": 2,
+        "metrics": {
+          "metricsSelector": "builtin:service.response.server:filter(and(or(in(\"dt.entity.service\",entitySelector(\"type(service),tag(~\"k8s.namespace.name:<+probe.variables.NAMESPACE>~\")\"))),or(in(\"dt.entity.service\",entitySelector(\"type(service),entityName.equals(~\"account-service~\")\"))))):splitBy(\"dt.entity.service\")/1000",
+          "entitySelector": "type(SERVICE)"
+        }
+      }
+    }
+  },
+  "runProperties": {
+    "timeout": "10s",
+    "interval": "2s",
+    "attempt": 1,
+    "pollingInterval": "10s",
+    "initialDelay": "1s",
+    "verbosity": "debug"
+  },
+  "variables": [
+    {
+      "name": "NAMESPACE",
+      "value": "<+input>",
+      "type": "String",
+      "required": false
+    }
+  ],
+  "inputs": [
+    {
+      "name": "VARIABLES_NAMESPACE",
+      "value": "<+input>",
+      "path": ".variables.[0].value",
+      "category": "Variables",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
+}

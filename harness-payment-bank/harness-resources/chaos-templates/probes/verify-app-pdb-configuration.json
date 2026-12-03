@@ -1,0 +1,82 @@
+{
+  "identity": "verify-app-pdb-configuration",
+  "name": "verify-app-pdb-configuration",
+  "description": "This probe verifies if an application has a Pod Disruption budget configured or not as per the org policy.",
+  "tags": [],
+  "hubRef": "__HUB__",
+  "type": "containerProbe",
+  "infrastructureType": "Kubernetes",
+  "probeProperties": {
+    "containerProbe": {
+      "comparator": {
+        "type": "string",
+        "value": "PodDisruptionBudget is violated",
+        "criteria": "contains"
+      },
+      "image": "bitnami/kubectl:latest",
+      "imagePullPolicy": "IfNotPresent",
+      "command": [
+        "/bin/sh",
+        "-c"
+      ],
+      "args": "# 1. Initialize variables\nTARGET_NS=\"${TARGET_NS}\"\nAPP_LABEL=\"${APP_LABEL}\"\n\necho \"INFO: Fetching a running, ready pod in namespace '$TARGET_NS' matching label '$APP_LABEL'...\"\n\n# 2. Get target Pod name\nPOD_NAME=$(kubectl get pods -n \"$TARGET_NS\" -l \"$APP_LABEL\" \\\n  --field-selector=status.phase=Running \\\n  -o jsonpath='{.items[?(@.status.containerStatuses[*].ready==true)].metadata.name}' | awk '{print $1}')\n\n# If no pod is found, this is a setup failure (exit 1)\nif [ -z \"$POD_NAME\" ]; then\n  echo \"ERROR: No running or ready pod candidate available to evict.\"\n  exit 1\nfi\n\necho \"INFO: Target pod identified for eviction: $POD_NAME\"\necho \"INFO: Attempting API eviction request...\"\n\n# 3. Execute eviction and capture both stdout and stderr\nOUTPUT=$(kubectl create --raw \"/api/v1/namespaces/$TARGET_NS/pods/$POD_NAME/eviction\" -f - 2>&1 <<EOF\n{\n   \"apiVersion\": \"policy/v1\",\n   \"kind\": \"Eviction\",\n   \"metadata\": {\n      \"name\": \"$POD_NAME\",\n      \"namespace\": \"$TARGET_NS\"\n    }\n}\nEOF\n)\n\n# 4. Check the result of the eviction API call\nif [ $? -eq 0 ]; then\n  echo \"SUCCESS: Pod '$POD_NAME' was successfully evicted.\"\n  echo \"$OUTPUT\"\n  exit 0\nelse\n  echo \"INFO: Eviction API request completed.\"\n  echo \"$OUTPUT\" \n  \n  # Inject the exact text your Harness Probe's data comparison is watching for\n  if echo \"$OUTPUT\" | grep -Eiq \"disruption budget|TooManyRequests\"; then\n     echo \"MATCH_FOUND: PodDisruptionBudget is violated\"\n  fi\n  \n  # Exit 0 so Harness relies exclusively on the \"Data Comparison\" block matching the text above\n  exit 0\nfi",
+      "env": [
+        {
+          "name": "TARGET_NS",
+          "value": "<+input>"
+        },
+        {
+          "name": "APP_LABEL",
+          "value": "<+input>"
+        }
+      ],
+      "namespace": "",
+      "serviceAccountName": "litmus",
+      "affinity": {},
+      "hostNetwork": false,
+      "hostPID": false,
+      "hostIPC": false
+    }
+  },
+  "runProperties": {
+    "timeout": "180s",
+    "interval": "2s",
+    "attempt": 1,
+    "pollingInterval": "30s",
+    "initialDelay": "5s",
+    "verbosity": "debug"
+  },
+  "variables": [],
+  "inputs": [
+    {
+      "name": "TARGET_NS",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[0].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "APP_LABEL",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[1].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
+}

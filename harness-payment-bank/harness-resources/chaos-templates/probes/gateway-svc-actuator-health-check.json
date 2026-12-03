@@ -1,0 +1,52 @@
+{
+  "identity": "gateway-svc-actuator-health-check",
+  "name": "gateway-svc-actuator-health-check",
+  "description": "",
+  "tags": [],
+  "hubRef": "__HUB__",
+  "type": "httpProbe",
+  "infrastructureType": "Kubernetes",
+  "probeProperties": {
+    "httpProbe": {
+      "method": {
+        "get": {
+          "responseBody": "UP",
+          "criteria": "contains"
+        }
+      },
+      "url": "<+input>",
+      "tlsConfig": {
+        "caFile": "",
+        "certFile": "",
+        "keyFile": "",
+        "insecureSkipVerify": true
+      }
+    }
+  },
+  "runProperties": {
+    "timeout": "2s",
+    "interval": "2s",
+    "attempt": 2,
+    "pollingInterval": "10s",
+    "initialDelay": "1s",
+    "verbosity": "debug"
+  },
+  "variables": [],
+  "inputs": [
+    {
+      "name": "URL",
+      "value": "<+input>",
+      "path": ".probeProperties.httpProbe.url",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
+}

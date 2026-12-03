@@ -17,8 +17,9 @@
 # include Connector (only Step, Stage, Pipeline, …). Connectors are created
 # with harness_platform_connector_* (InheritFromDelegate).
 # Chaos experiment templates live on the existing org hub custom-hub-workshop
-# (data.harness_chaos_hub_v2). Identities match PnC / the live hub so apply
-# updates in place. Do not create a second hub.
+# (data.harness_chaos_hub_v2). chaos-templates/ holds the workshop org's
+# templates, one file per template named after its identity. Apply creates or
+# updates them in place and never deletes them. Do not create a second hub.
 #
 # Failure / retry: do not terraform destroy this root on error. Re-run apply.
 # Resources already in state are left alone; missing ones are created.
@@ -219,7 +220,7 @@ locals {
 resource "terraform_data" "namespace_layout" {
   lifecycle {
     precondition {
-      condition     = length(local.namespaces) > 0
+      condition     = var.remove_all_projects || length(local.namespaces) > 0
       error_message = "Infrastructure state has no namespaces output. Apply infrastructure first. This root does not invent ${var.namespace_prefix}-1..N from namespace_count."
     }
 
@@ -262,10 +263,10 @@ data "harness_platform_organization" "this" {
 # Org ChaosHub
 # Harness creates the hub with the organization, named custom-hub-<org_id>
 # (custom-hub-workshop, custom-hub-resilienceWorkshop, ...). Apply does not
-# create a second hub. It upserts probes, actions, and experiment templates
-# from chaos-templates/ (the workshop hub). It does not read org PnC.
-# Destroy does not delete those hub objects. The organization has
-# prevent_destroy, so terraform destroy of this root is rejected.
+# create a second hub. It creates or updates every probe, action, and
+# experiment template from chaos-templates/ and never deletes them. The
+# organization has prevent_destroy, so terraform destroy of
+# this root is rejected. Teardown sets remove_all_projects instead.
 # -----------------------------------------------------------------------------
 
 locals {
@@ -277,9 +278,9 @@ locals {
   # workshop avg-cpu does the same because Prometheus is project-scoped.
   chaos_prom_connector = "<+input>"
 
-  # Projects stay on apply and on destroy. manage_team_projects is kept so
-  # existing tfvars still parse; it no longer drops projects from this map.
-  active_projects = local.projects
+  # One project per namespace. remove_all_projects (pipeline teardown) drops
+  # every project; the org and the hub templates stay.
+  active_projects = var.remove_all_projects ? {} : local.projects
 
 }
 
@@ -335,40 +336,194 @@ data "harness_chaos_hub_v2" "org" {
   depends_on = [null_resource.chaos_hub_ready]
 }
 
-# Probes and actions are upserted before experiment templates. Destroy does
-# not delete them. The organization has prevent_destroy, so the hub stays.
-resource "terraform_data" "chaos_templates" {
-  count = var.create_org_chaos_templates ? 1 : 0
+# chaos-templates/ is a copy of the templates on custom-hub-workshop.
+# __HUB__ is filled in here and __BEARER_TOKEN__ from TF_VAR_probe_bearer_token
+# when it is set; the token is never stored in the files. Apply creates a
+# template that is missing and updates one that exists. It never deletes.
+locals {
+  chaos_template_dir = "${path.module}/chaos-templates"
+  chaos_experiment_keep = [
+    "name", "identity", "description", "tags", "kind", "apiVersion",
+    "spec", "variables", "revision", "isDefault",
+  ]
 
+  chaos_component_templates = merge(
+    {
+      for f in fileset(local.chaos_template_dir, "probes/*.json") : "probe/${trimsuffix(basename(f), ".json")}" => {
+        kind = "probe"
+        path = "/rest/templates/probes"
+        file = f
+      }
+    },
+    {
+      for f in fileset(local.chaos_template_dir, "actions/*.json") : "action/${trimsuffix(basename(f), ".json")}" => {
+        kind = "action"
+        path = "/rest/templates/actions"
+        file = f
+      }
+    },
+  )
+  chaos_experiment_templates = {
+    for f in fileset(local.chaos_template_dir, "experiments/*.yaml") : "experiment/${trimsuffix(basename(f), ".yaml")}" => {
+      kind = "experiment"
+      path = "/rest/experimenttemplates"
+      file = f
+    }
+  }
+
+  chaos_template_text = {
+    for k, t in merge(local.chaos_component_templates, local.chaos_experiment_templates) :
+    k => replace(file("${local.chaos_template_dir}/${t.file}"), "__HUB__", local.chaos_hub_identity)
+  }
+  chaos_template_body = merge(
+    {
+      for k, t in local.chaos_component_templates : k => jsonencode(merge(
+        jsondecode(local.chaos_template_text[k]),
+        { hubRef = local.chaos_hub_identity, isDefault = true }
+      ))
+    },
+    {
+      for k, t in local.chaos_experiment_templates : k => jsonencode({
+        manifest = jsonencode(merge(
+          { for key, v in yamldecode(local.chaos_template_text[k]) : key => v if contains(local.chaos_experiment_keep, key) },
+          { isDefault = true }
+        ))
+      })
+    },
+  )
+  # PUT needs the hub's current revision. The script swaps __REVISION__ for it.
+  chaos_template_update_body = merge(
+    {
+      for k, t in local.chaos_component_templates : k => jsonencode(merge(
+        jsondecode(local.chaos_template_text[k]),
+        { hubRef = local.chaos_hub_identity, isDefault = true, revision = "__REVISION__" }
+      ))
+    },
+    {
+      for k, t in local.chaos_experiment_templates : k => jsonencode({
+        manifest = jsonencode(merge(
+          { for key, v in yamldecode(local.chaos_template_text[k]) : key => v if contains(local.chaos_experiment_keep, key) },
+          { isDefault = true, revision = "__REVISION__" }
+        ))
+      })
+    },
+  )
+
+  chaos_template_upsert = <<-EOT
+    set -euo pipefail
+    KEY="$${HARNESS_PLATFORM_API_KEY:-$${HARNESS_API_KEY:-}}"
+    if [ -z "$KEY" ]; then
+      echo "Set HARNESS_PLATFORM_API_KEY or HARNESS_API_KEY before applying chaos templates."
+      exit 1
+    fi
+    BASE="$${TPL_ENDPOINT%/}/chaos/manager/api"
+    Q="accountIdentifier=$TPL_ACCOUNT&organizationIdentifier=$TPL_ORG&projectIdentifier=&hubIdentity=$TPL_HUB"
+    extra=""
+    if [ "$TPL_KIND" != "experiment" ]; then extra="&isDefault=true"; fi
+    tmp=$(mktemp)
+    trap 'rm -f "$tmp" "$tmp.body"' EXIT
+    code=$(curl -sS -o "$tmp" -w "%%{http_code}" "$BASE$TPL_PATH/$TPL_ID?$Q" -H "x-api-key: $KEY" || echo 000)
+    if [ "$code" = "200" ]; then
+      verb=update
+      method=PUT
+      url="$BASE$TPL_PATH/$TPL_ID?$Q$extra"
+      REV=$({ grep -oE '"revision" *: *[0-9]+' "$tmp" || true; } | sed -n '1s/.*: *//p')
+      if [ -n "$REV" ]; then
+        BODY=$(printf '%s' "$TPL_UPDATE_BODY" | sed -e 's/\\"__REVISION__\\"/'"$REV"'/g' -e 's/"__REVISION__"/'"$REV"'/g')
+      else
+        BODY="$TPL_BODY"
+      fi
+    elif [ "$code" = "404" ] || { [ "$code" = "500" ] && grep -qiE 'no documents|not found' "$tmp"; }; then
+      verb=create
+      method=POST
+      url="$BASE$TPL_PATH?$Q$extra"
+      BODY="$TPL_BODY"
+    else
+      echo "Could not read $TPL_KIND $TPL_ID (HTTP $code)"
+      head -c 400 "$tmp" | sed -E 's/eyJ[A-Za-z0-9_.-]+/[redacted]/g'; echo
+      exit 1
+    fi
+    # Read from the environment so the sensitive variable does not hide this
+    # provisioner's output.
+    TOKEN="$${TF_VAR_probe_bearer_token:-}"
+    if [ -n "$TOKEN" ]; then BODY="$${BODY//__BEARER_TOKEN__/$TOKEN}"; fi
+    printf '%s' "$BODY" > "$tmp.body"
+    code=$(curl -sS -o "$tmp" -w "%%{http_code}" -X "$method" "$url" \
+      -H "x-api-key: $KEY" -H "Content-Type: application/json" --data-binary @"$tmp.body" || echo 000)
+    if [ "$code" != "200" ] && [ "$code" != "201" ]; then
+      echo "Could not $verb $TPL_KIND $TPL_ID (HTTP $code)"
+      head -c 400 "$tmp" | sed -E 's/eyJ[A-Za-z0-9_.-]+/[redacted]/g'; echo
+      exit 1
+    fi
+    echo "$verb $TPL_KIND $TPL_ID on $TPL_HUB"
+  EOT
+}
+
+# Probes and actions first, because experiments reference them. There is no
+# destroy provisioner, so removing these from state leaves the hub objects.
+resource "terraform_data" "chaos_component_templates" {
+  for_each = var.create_org_chaos_templates ? local.chaos_component_templates : {}
+
+  # A changed file re-runs the step, which updates the template on the hub.
   triggers_replace = {
-    script = filesha256("${path.module}/sync_chaos_templates.py")
-    manifests = sha256(join("", [
-      for f in sort(fileset("${path.module}/chaos-templates", "**/*")) :
-      filesha256("${path.module}/chaos-templates/${f}")
-    ]))
-    hub = local.chaos_hub_identity
-    org = local.org_identifier
+    file   = filesha256("${local.chaos_template_dir}/${each.value.file}")
+    script = sha256(local.chaos_template_upsert)
+    hub    = local.chaos_hub_identity
+    org    = local.org_identifier
   }
 
   provisioner "local-exec" {
-    command = "python3 ${path.module}/sync_chaos_templates.py"
+    interpreter = ["/bin/bash", "-c"]
+    command     = local.chaos_template_upsert
     environment = {
-      HARNESS_ACCOUNT_ID   = local.account_id
-      HARNESS_ORG_ID       = local.org_identifier
-      HARNESS_HUB_IDENTITY = local.chaos_hub_identity
-      HARNESS_ENDPOINT     = var.harness_gateway_endpoint
-      CHAOS_TEMPLATE_DIR   = "${path.module}/chaos-templates"
-      SOURCE_ORG_ID        = ""
-      SOURCE_HUB           = ""
+      TPL_ENDPOINT    = var.harness_gateway_endpoint
+      TPL_ACCOUNT     = local.account_id
+      TPL_ORG         = local.org_identifier
+      TPL_HUB         = local.chaos_hub_identity
+      TPL_KIND        = each.value.kind
+      TPL_PATH        = each.value.path
+      TPL_ID          = trimsuffix(basename(each.value.file), ".json")
+      TPL_BODY        = local.chaos_template_body[each.key]
+      TPL_UPDATE_BODY = local.chaos_template_update_body[each.key]
     }
   }
 
   depends_on = [data.harness_chaos_hub_v2.org]
 }
 
-# Drop the provider-managed copies without deleting the hub objects. The
-# sync above owns them. A destroy of these resources would wipe the templates
-# the workshop keeps when projects are removed.
+resource "terraform_data" "chaos_experiment_templates" {
+  for_each = var.create_org_chaos_templates ? local.chaos_experiment_templates : {}
+
+  # A changed file re-runs the step, which updates the template on the hub.
+  triggers_replace = {
+    file   = filesha256("${local.chaos_template_dir}/${each.value.file}")
+    script = sha256(local.chaos_template_upsert)
+    hub    = local.chaos_hub_identity
+    org    = local.org_identifier
+  }
+
+  provisioner "local-exec" {
+    interpreter = ["/bin/bash", "-c"]
+    command     = local.chaos_template_upsert
+    environment = {
+      TPL_ENDPOINT    = var.harness_gateway_endpoint
+      TPL_ACCOUNT     = local.account_id
+      TPL_ORG         = local.org_identifier
+      TPL_HUB         = local.chaos_hub_identity
+      TPL_KIND        = each.value.kind
+      TPL_PATH        = each.value.path
+      TPL_ID          = trimsuffix(basename(each.value.file), ".yaml")
+      TPL_BODY        = local.chaos_template_body[each.key]
+      TPL_UPDATE_BODY = local.chaos_template_update_body[each.key]
+    }
+  }
+
+  depends_on = [terraform_data.chaos_component_templates]
+}
+
+# Drop the provider-managed copies without deleting the hub objects. A
+# destroy of these resources would wipe the templates the workshop keeps
+# when projects are removed.
 removed {
   from = harness_chaos_experiment_template.this
   lifecycle {
@@ -399,8 +554,7 @@ removed {
 
 # Adding a namespace used to replace this resource and run its destroy
 # provisioner, which deleted discovery agents and experiments in every
-# existing project. Projects already have prevent_destroy, so that script
-# never ran on a real destroy. Forget it without running the script.
+# existing project. Forget it without running the script.
 removed {
   from = null_resource.chaos_experiments_in_projects
 
@@ -423,10 +577,6 @@ resource "harness_platform_project" "this" {
   description = "HPB chaos workshop project targeting Kubernetes namespace ${each.value.namespace}"
   color       = var.project_color
   tags        = concat(local.tags, ["namespace:${each.value.namespace}"])
-
-  lifecycle {
-    prevent_destroy = true
-  }
 }
 
 # -----------------------------------------------------------------------------
@@ -857,17 +1007,7 @@ resource "harness_platform_connector_kubernetes" "eks" {
         rm -f "$tmp"
         exit 1
       fi
-      ENVS=$(python3 -c '
-import json,sys
-raw=sys.stdin.read().strip()
-data=json.loads(raw) if raw.startswith("{") else {}
-content=((data.get("data") or {}).get("content")) or []
-for item in content:
-    env=item.get("environment") or item
-    ident=env.get("identifier") or ""
-    if ident:
-        print(ident)
-' < "$tmp")
+      ENVS=$({ grep -oE '"identifier" *: *"[^"]+"' "$tmp" || true; } | sed -E 's/.*: *"//; s/"$//' | sort -u)
       rm -f "$tmp"
       ROWS=""
       for ENV in $ENVS; do
@@ -883,16 +1023,9 @@ for item in content:
           exit 1
         fi
         if [ "$code" = "200" ]; then
-          ROWS="$ROWS
-$(python3 -c '
-import json,sys
-data=json.loads(sys.stdin.read() or "{}")
-for inf in data.get("infras") or []:
-    ident=inf.get("identity") or inf.get("infraID") or ""
-    env=inf.get("environmentID") or inf.get("environmentIdentifier") or ""
-    if ident and env:
-        print(env + "\t" + ident)
-' < "$tmp")"
+          for ID in $({ grep -oE '"infraID" *: *"[^"]+"' "$tmp" || true; } | sed -E 's/.*: *"//; s/"$//' | sort -u); do
+            ROWS="$ROWS"$'\n'"$ENV"$'\t'"$ID"
+          done
         fi
         rm -f "$tmp"
       done
@@ -1046,15 +1179,10 @@ resource "harness_platform_environment" "this" {
         exit 1
       fi
       if [ "$HTTP_CODE" = "200" ]; then
-        ROWS=$(printf '%s' "$HTTP_BODY" | python3 -c '
-import json,sys
-data=json.loads(sys.stdin.read() or "{}")
-for inf in data.get("infras") or []:
-    ident=inf.get("identity") or inf.get("infraID") or ""
-    env=inf.get("environmentID") or inf.get("environmentIdentifier") or ""
-    if ident and env:
-        print(env + "\t" + ident)
-')
+        ROWS=""
+        for ID in $(printf '%s' "$HTTP_BODY" | { grep -oE '"infraID" *: *"[^"]+"' || true; } | sed -E 's/.*: *"//; s/"$//' | sort -u); do
+          ROWS="$ROWS"$'\n'"$ENV_ID"$'\t'"$ID"
+        done
         while IFS= read -r row; do
           [ -n "$row" ] || continue
           ENV="$${row%%$'\t'*}"
@@ -1082,15 +1210,7 @@ for inf in data.get("infras") or []:
         exit 1
       fi
       if [ "$HTTP_CODE" = "200" ]; then
-        AGENTS=$(printf '%s' "$HTTP_BODY" | python3 -c '
-import json,sys
-data=json.loads(sys.stdin.read() or "{}")
-items=data.get("items") or []
-for agent in items:
-    ident=agent.get("identity") or ""
-    if ident and not agent.get("removed"):
-        print(ident)
-')
+        AGENTS=$(printf '%s' "$HTTP_BODY" | { grep -oE '"identity" *: *"[^"]+"' || true; } | sed -E 's/.*: *"//; s/"$//' | sort -u)
         for ID in $AGENTS; do
           echo "Deleting leftover discovery agent $ID"
           http DELETE "$SD/api/v1/agents/$ID?$Q&environmentIdentifier=$ENV_ID"
@@ -1105,15 +1225,7 @@ for agent in items:
         exit 1
       fi
       if [ "$HTTP_CODE" = "200" ]; then
-        INFRA=$(printf '%s' "$HTTP_BODY" | python3 -c '
-import json,sys
-data=json.loads(sys.stdin.read() or "{}")
-for item in ((data.get("data") or {}).get("content")) or []:
-    infra=item.get("infrastructure") or item
-    ident=infra.get("identifier") or ""
-    if ident:
-        print(ident)
-')
+        INFRA=$(printf '%s' "$HTTP_BODY" | { grep -oE '"identifier" *: *"[^"]+"' || true; } | sed -E 's/.*: *"//; s/"$//' | sort -u)
         for ID in $INFRA; do
           echo "Deleting leftover CD infrastructure $ID in $ENV_ID"
           http DELETE "$NG/infrastructures/$ID?$Q&environmentIdentifier=$ENV_ID"
@@ -1403,8 +1515,9 @@ output "discovery_installation" {
 }
 
 # Per-project DDCR record. Display name is hpb-chaos-team-N. Its identity is the
-# CD infrastructure id hpbk8sN. prevent_destroy skips the provider delete,
-# which returns 500 and also removes the discovery agent that shares that id.
+# CD infrastructure id hpbk8sN. It is deleted when its namespace goes away.
+# The provider delete has returned 500 before and also removes the discovery
+# agent that shares that id.
 resource "harness_chaos_infrastructure_v2" "this" {
   for_each = local.active_projects
 
@@ -1435,7 +1548,6 @@ resource "harness_chaos_infrastructure_v2" "this" {
   }
 
   lifecycle {
-    prevent_destroy = true
     ignore_changes = [
       infra_scope,
       annotation,
@@ -1561,7 +1673,7 @@ resource "harness_chaos_experiment" "from_template" {
 
   depends_on = [
     harness_platform_infrastructure.this,
-    terraform_data.chaos_templates,
+    terraform_data.chaos_experiment_templates,
     terraform_data.experiment_hub_org,
   ]
 }

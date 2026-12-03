@@ -2,10 +2,10 @@
   "identity": "hpb-transaction-validation",
   "name": "hpb-transaction-validation",
   "description": "",
+  "tags": [],
   "hubRef": "__HUB__",
   "type": "containerProbe",
   "infrastructureType": "Kubernetes",
-  "tags": [],
   "probeProperties": {
     "containerProbe": {
       "comparator": {
@@ -34,7 +34,7 @@
           "value": "<+input>"
         }
       ],
-      "namespace": "__DELEGATE_NS__",
+      "namespace": "<+input>",
       "serviceAccountName": "default",
       "affinity": {},
       "hostNetwork": false,
@@ -50,5 +50,67 @@
     "initialDelay": "1s",
     "verbosity": "debug"
   },
-  "variables": []
+  "variables": [],
+  "inputs": [
+    {
+      "name": "API_URL_BASE",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[0].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "ACCOUNT_ID",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[1].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "AUTH_TOKEN",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[2].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "NAMESPACE",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.namespace",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": true,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
 }

@@ -1,0 +1,93 @@
+{
+  "identity": "transaction-service-health-check",
+  "name": "transaction-service-health-check",
+  "description": "",
+  "tags": [],
+  "hubRef": "__HUB__",
+  "type": "httpProbe",
+  "infrastructureType": "Kubernetes",
+  "probeProperties": {
+    "httpProbe": {
+      "method": {
+        "get": {
+          "responseCode": "200",
+          "criteria": "=="
+        }
+      },
+      "url": "<+input>",
+      "auth": {
+        "credentials": "<+input>",
+        "type": "Bearer"
+      },
+      "tlsConfig": {
+        "caFile": "",
+        "certFile": "",
+        "keyFile": "",
+        "insecureSkipVerify": true
+      }
+    }
+  },
+  "runProperties": {
+    "timeout": "2s",
+    "interval": "5s",
+    "attempt": 2,
+    "pollingInterval": "10s",
+    "initialDelay": "1s",
+    "verbosity": "debug"
+  },
+  "variables": [
+    {
+      "name": "TARGET_NAMESPACE",
+      "value": "<+input>",
+      "type": "String",
+      "required": false
+    }
+  ],
+  "inputs": [
+    {
+      "name": "AUTH_CREDENTIALS",
+      "value": "<+input>",
+      "path": ".probeProperties.httpProbe.auth.credentials",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "URL",
+      "value": "<+input>",
+      "path": ".probeProperties.httpProbe.url",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "VARIABLES_TARGET_NAMESPACE",
+      "value": "<+input>",
+      "path": ".variables.[0].value",
+      "category": "Variables",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": null,
+      "tags": null,
+      "validator": ""
+    }
+  ]
+}

@@ -1,0 +1,52 @@
+{
+  "identity": "app-health-check",
+  "name": "app-health-check",
+  "description": "",
+  "tags": [],
+  "hubRef": "__HUB__",
+  "type": "httpProbe",
+  "infrastructureType": "Kubernetes",
+  "probeProperties": {
+    "httpProbe": {
+      "method": {
+        "get": {
+          "responseCode": "200",
+          "criteria": "=="
+        }
+      },
+      "url": "<+input>",
+      "tlsConfig": {
+        "caFile": "",
+        "certFile": "",
+        "keyFile": "",
+        "insecureSkipVerify": true
+      }
+    }
+  },
+  "runProperties": {
+    "timeout": "4s",
+    "interval": "5s",
+    "attempt": 3,
+    "pollingInterval": "10s",
+    "initialDelay": "1s",
+    "verbosity": "debug"
+  },
+  "variables": [],
+  "inputs": [
+    {
+      "name": "URL",
+      "value": "<+input>",
+      "path": ".probeProperties.httpProbe.url",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
+}

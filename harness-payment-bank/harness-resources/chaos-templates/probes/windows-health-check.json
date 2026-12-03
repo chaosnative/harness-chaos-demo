@@ -1,0 +1,29 @@
+{
+  "identity": "windows-health-check",
+  "name": "windows-health-check",
+  "description": "",
+  "tags": [],
+  "hubRef": "__HUB__",
+  "type": "httpProbe",
+  "infrastructureType": "Windows",
+  "probeProperties": {
+    "httpProbe": {
+      "method": {
+        "get": {
+          "responseCode": "200",
+          "criteria": "=="
+        }
+      },
+      "url": "http://3.137.208.90/",
+      "tlsConfig": {}
+    }
+  },
+  "runProperties": {
+    "timeout": "2s",
+    "interval": "2s",
+    "attempt": 1,
+    "pollingInterval": "3s",
+    "initialDelay": "1s"
+  },
+  "variables": []
+}

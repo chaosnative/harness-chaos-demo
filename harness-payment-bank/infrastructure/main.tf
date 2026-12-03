@@ -1537,13 +1537,7 @@ resource "null_resource" "namespace_loadbalancers" {
       NS="${self.triggers.namespace}"
       aws eks update-kubeconfig --region "$REGION" --name "$CLUSTER" >/dev/null 2>&1 || exit 0
       kubectl get ns "$NS" >/dev/null 2>&1 || exit 0
-      kubectl get svc -n "$NS" -o json | python3 -c '
-import json,sys
-data=json.load(sys.stdin)
-for item in data.get("items") or []:
-    if (item.get("spec") or {}).get("type")=="LoadBalancer":
-        print(item["metadata"]["name"])
-' | while read -r svc; do
+      kubectl get svc -n "$NS" -o jsonpath='{range .items[?(@.spec.type=="LoadBalancer")]}{.metadata.name}{"\n"}{end}' | while read -r svc; do
         [ -n "$svc" ] || continue
         echo "Deleting LoadBalancer service $NS/$svc"
         kubectl delete svc "$svc" -n "$NS" --wait=true --timeout=180s || true

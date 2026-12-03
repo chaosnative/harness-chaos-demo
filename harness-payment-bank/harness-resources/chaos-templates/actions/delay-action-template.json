@@ -2,14 +2,31 @@
   "identity": "delay-action-template",
   "name": "delay-action-template",
   "description": "",
+  "tags": [],
   "hubRef": "__HUB__",
   "type": "delay",
   "infrastructureType": "Kubernetes",
-  "tags": [],
   "actionProperties": {
     "delayAction": {
       "duration": "<+input>"
     }
   },
-  "variables": []
+  "variables": [],
+  "inputs": [
+    {
+      "name": "DURATION",
+      "value": "<+input>",
+      "path": ".actionProperties.delayAction.duration",
+      "category": "ActionProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": true,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
 }

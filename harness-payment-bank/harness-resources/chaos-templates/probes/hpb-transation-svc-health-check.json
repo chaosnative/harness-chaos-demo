@@ -2,10 +2,10 @@
   "identity": "hpb-transation-svc-health-check",
   "name": "hpb-transation-svc-health-check",
   "description": "",
+  "tags": [],
   "hubRef": "__HUB__",
   "type": "httpProbe",
   "infrastructureType": "Kubernetes",
-  "tags": [],
   "probeProperties": {
     "httpProbe": {
       "method": {
@@ -35,5 +35,37 @@
     "initialDelay": "1s",
     "verbosity": "debug"
   },
-  "variables": []
+  "variables": [],
+  "inputs": [
+    {
+      "name": "AUTH_CREDENTIALS",
+      "value": "<+input>",
+      "path": ".probeProperties.httpProbe.auth.credentials",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "URL",
+      "value": "<+input>",
+      "path": ".probeProperties.httpProbe.url",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
 }

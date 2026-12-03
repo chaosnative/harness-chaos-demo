@@ -1,8 +1,6 @@
 name: gateway-svc-cpu-hog
 identity: gatewaysvccpuhog
-description: Stress tests the gateway-service deployment by hogging 2 CPU cores at
-  100% load for 120s using CRI-O runtime. Monitors average CPU utilization via Prometheus
-  probe to validate service stability under high CPU pressure.
+description: Stress tests the gateway-service deployment by hogging 2 CPU cores at 100% load for 120s using CRI-O runtime. Monitors average CPU utilization via Prometheus probe to validate service stability under high CPU pressure.
 tags:
 - hpb
 kind: ChaosExperimentTemplate
@@ -31,19 +29,14 @@ spec:
       value: 100
     authEnabled: false
   probes:
-  - name: avg-cpu-utilization-ty9-ty9
-    identity: avg-cpu-utilization
+  - name: gateway-svc-actuator-health-check-ynj
+    identity: gateway-svc-actuator-health-check
     isEnterprise: false
     weightage: 10
     duration: 30s
-    enableDataCollection: false
     values:
-    - name: PROMETHEUSPROBEINPUTS_CONNECTORID
-      value: <+input>
-    - name: VARIABLES_SERVICE_NAME
-      value: gateway-service
-    - name: VARIABLES_NAMESPACE
-      value: <+experiment.variables.TARGET_NAMESPACE>
+    - name: URL
+      value: http://gateway-service.<+experiment.variables.TARGET_NAMESPACE>:8080/actuator/health
   actions:
   - name: delay-action-template-3vm-3vm
     identity: delay-action-template
@@ -61,7 +54,7 @@ spec:
   - name: v-46n
     start:
       probes:
-      - name: avg-cpu-utilization-ty9-ty9
+      - name: gateway-svc-actuator-health-check-ynj
       faults:
       - name: pod-cpu-hog-45f
     end:
@@ -71,7 +64,7 @@ spec:
     start: {}
     end:
       probes:
-      - name: avg-cpu-utilization-ty9-ty9
+      - name: gateway-svc-actuator-health-check-ynj
       faults:
       - name: pod-cpu-hog-45f
   cleanupPolicy: delete

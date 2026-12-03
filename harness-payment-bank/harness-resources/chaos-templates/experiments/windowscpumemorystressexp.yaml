@@ -1,0 +1,97 @@
+name: windows-cpu-memory-stress-exp
+identity: windowscpumemorystressexp
+kind: ChaosExperimentTemplate
+apiVersion: litmuschaos.io/v1beta1
+spec:
+  infraType: Windows
+  faults:
+  - name: windows-cpu-stress-kc4
+    identity: windows-cpu-stress
+    revision: v1
+    isEnterprise: true
+    values:
+    - name: DURATION
+      value: 90s
+    - name: CPU_CORES
+      value: 1
+    - name: CPU_PERCENTAGE
+      value: 80
+    authEnabled: false
+  - name: windows-memory-stress-k8v
+    identity: windows-memory-stress
+    revision: v1
+    isEnterprise: true
+    values:
+    - name: MEMORY_PERCENTAGE
+      value: 50
+    - name: MEMORY_STEP_IN_MB
+      value: 10
+    authEnabled: false
+  probes:
+  - name: windows-health-check-734-734
+    identity: windows-health-check
+    isEnterprise: false
+    weightage: 10
+    duration: 30s
+    values: []
+  - name: windows-health-check-t6w-t6x
+    identity: windows-health-check
+    isEnterprise: false
+    weightage: 10
+    duration: 30s
+    values: []
+  - name: windows-health-check-aed-aed
+    identity: windows-health-check
+    isEnterprise: false
+    weightage: 10
+    duration: 30s
+    values: []
+  - name: windows-health-check-xab-xab
+    identity: windows-health-check
+    isEnterprise: false
+    weightage: 10
+    duration: 30s
+    values: []
+  vertices:
+  - name: v-754
+    start:
+      probes:
+      - name: windows-health-check-734-734
+    end: {}
+  - name: v-kei
+    start:
+      probes:
+      - name: windows-health-check-t6w-t6x
+      faults:
+      - name: windows-cpu-stress-kc4
+    end:
+      probes:
+      - name: windows-health-check-734-734
+  - name: v-ago
+    start:
+      probes:
+      - name: windows-health-check-aed-aed
+    end:
+      probes:
+      - name: windows-health-check-t6w-t6x
+      faults:
+      - name: windows-cpu-stress-kc4
+  - name: v-kam
+    start:
+      probes:
+      - name: windows-health-check-xab-xab
+      faults:
+      - name: windows-memory-stress-k8v
+    end:
+      probes:
+      - name: windows-health-check-aed-aed
+  - name: v-end
+    start: {}
+    end:
+      probes:
+      - name: windows-health-check-xab-xab
+      faults:
+      - name: windows-memory-stress-k8v
+  cleanupPolicy: delete
+revision: v1
+isDefault: true

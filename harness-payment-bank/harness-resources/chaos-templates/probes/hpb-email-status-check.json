@@ -2,10 +2,10 @@
   "identity": "hpb-email-status-check",
   "name": "hpb-email-status-check",
   "description": "",
+  "tags": [],
   "hubRef": "__HUB__",
   "type": "containerProbe",
   "infrastructureType": "Kubernetes",
-  "tags": [],
   "probeProperties": {
     "containerProbe": {
       "comparator": {
@@ -30,7 +30,7 @@
           "value": "<+input>"
         }
       ],
-      "namespace": "__DELEGATE_NS__",
+      "namespace": "<+input>",
       "serviceAccountName": "default",
       "affinity": {},
       "hostNetwork": false,
@@ -46,5 +46,52 @@
     "initialDelay": "1s",
     "verbosity": "debug"
   },
-  "variables": []
+  "variables": [],
+  "inputs": [
+    {
+      "name": "API_ENDPOINT",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[0].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "TOKEN",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.env.[1].value",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": false,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    },
+    {
+      "name": "NAMESPACE",
+      "value": "<+input>",
+      "path": ".probeProperties.containerProbe.namespace",
+      "category": "ProbeProperties",
+      "description": "",
+      "tooltipId": "",
+      "type": "String",
+      "stringify": false,
+      "required": true,
+      "allowedValues": null,
+      "default": "",
+      "tags": null,
+      "validator": ""
+    }
+  ]
 }

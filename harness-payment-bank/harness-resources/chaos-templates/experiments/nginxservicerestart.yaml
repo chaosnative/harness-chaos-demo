@@ -1,0 +1,62 @@
+name: nginx-service-restart
+identity: nginxservicerestart
+description: Restarts the nginx Linux service for 60s on the target Linux infrastructure. Validates nginx health before, during, and after the service restart to verify recovery resilience.
+tags:
+- onprem
+kind: ChaosExperimentTemplate
+apiVersion: litmuschaos.io/v1beta1
+spec:
+  infraType: Linux
+  faults:
+  - name: linux-service-restart-18q
+    identity: linux-service-restart
+    revision: v1
+    isEnterprise: true
+    values:
+    - name: DURATION
+      value: '60'
+    - name: SERVICES
+      value: nginx
+    authEnabled: false
+  probes:
+  - name: nginx-health-check-wn0-wn0
+    identity: nginx-health-check
+    isEnterprise: false
+    weightage: 10
+    duration: 30s
+    values:
+    - name: URL
+      value: <+input>
+  - name: nginx-health-check-1ni-1ni
+    identity: nginx-health-check
+    isEnterprise: false
+    weightage: 10
+    duration: 30s
+    values:
+    - name: URL
+      value: <+input>
+  vertices:
+  - name: v-woe
+    start:
+      probes:
+      - name: nginx-health-check-wn0-wn0
+    end: {}
+  - name: v-1a2
+    start:
+      probes:
+      - name: nginx-health-check-1ni-1ni
+      faults:
+      - name: linux-service-restart-18q
+    end:
+      probes:
+      - name: nginx-health-check-wn0-wn0
+  - name: v-end
+    start: {}
+    end:
+      probes:
+      - name: nginx-health-check-1ni-1ni
+      faults:
+      - name: linux-service-restart-18q
+  cleanupPolicy: delete
+revision: v1
+isDefault: true
